@@ -1,0 +1,11 @@
+{
+  "name": "kai-fxbar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kai-FXBar: search and apply Premiere Pro effects and transitions from the keyboard (UXP panel).",
+  "scripts": {
+    "test": "node --test tests/search.test.cjs tests/host.test.cjs",
+    "build": "pwsh -NoProfile -File scripts/build.ps1",
+    "install-plugin": "pwsh -NoProfile -File scripts/install.ps1"
+  }
+}

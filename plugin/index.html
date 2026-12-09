@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <input id="q" class="q" type="text" placeholder="Tìm effect / transition…   (w s · v: a: t:)" autocomplete="off">
+    <div class="tabs">
+      <span class="tab" data-kind="">Tất cả</span>
+      <span class="tab" data-kind="vfx">Video FX</span>
+      <span class="tab" data-kind="afx">Audio FX</span>
+      <span class="tab" data-kind="vtr">Transition</span>
+      <span class="spacer"></span>
+      <span id="toggle-hidden" class="tool" title="Hiện cả mục đã ẩn">⊘</span>
+      <span id="reload" class="tool" title="Đọc lại danh sách effect">⟳</span>
+      <span id="diagnose" class="tool" title="Chẩn đoán (ghi diagnose.json)">?</span>
+    </div>
+    <div id="list" class="list"></div>
+    <div id="status" class="status"></div>
+  </div>
+  <script src="search.js"></script>
+  <script src="premiere.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
