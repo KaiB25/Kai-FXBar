@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
 
 namespace KaiFXBar
 {
@@ -29,7 +29,9 @@ namespace KaiFXBar
         [STAThread]
         static void Main(string[] args)
         {
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { SetProcessDPIAware(); } catch { } }
             if (args.Length == 3 && args[0] == "--selftest") { SelfTest(args[1], int.Parse(args[2])); return; }
+            if (args.Length >= 2 && args[0] == "--preview") { Preview(args[1], args.Length > 2 ? args[2] : ""); return; }
             bool created;
             using (var mutex = new Mutex(true, "Kai-FXBar-Helper-Singleton", out created))
             {
@@ -39,6 +41,46 @@ namespace KaiFXBar
                 var app = new HelperContext();
                 Application.Run(app);
             }
+        }
+
+        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+        // Dev: show the popup with fake rows and save a screenshot of it (glass included) to outPath.
+        static void Preview(string outPath, string query)
+        {
+            Application.EnableVisualStyles();
+            var popup = new Popup(new Bridge(47398));
+            var fake = new List<Row>();
+            string[][] data = {
+                new[] { "vtr", "Transition · Dissolve", "Cross Dissolve" }, new[] { "vtr", "Transition · Dissolve", "Dip to Black" },
+                new[] { "vtr", "Transition · Dissolve", "Film Dissolve" }, new[] { "vtr", "Transition · Dissolve", "Blur Dissolve" },
+                new[] { "vtr", "Transition · Dissolve", "Additive Dissolve" }, new[] { "vtr", "Transition · Lights & Blurs", "Light Leak" },
+                new[] { "vtr", "Transition · Lights & Blurs", "Zoom Blur" }, new[] { "vtr", "Transition · Lights & Blurs", "Flash" },
+                new[] { "vtr", "Transition · Lights & Blurs", "Cross Zoom" }, new[] { "vtr", "Transition · Lights & Blurs", "Directional Blur" },
+                new[] { "vfx", "Video · Blur & Sharpen", "Gaussian Blur" }, new[] { "vfx", "Video · Blur & Sharpen", "Bokeh Blur" },
+                new[] { "vfx", "Video · Blur & Sharpen", "Camera Blur" }, new[] { "vfx", "Video · Lights & Glows", "Light Leaks" },
+                new[] { "vfx", "Video · Lights & Glows", "Volumetric Rays" }, new[] { "afx", "Audio · Noise Reduction/Restoration", "DeNoise" }
+            };
+            foreach (var d in data) fake.Add(new Row { Key = d[2], Kind = d[0], Section = d[1], Name = d[2], Sub = "", Favorite = d[2] == "Light Leak" });
+            fake[8].Sub = "ADBE Cross Zoom";
+            popup.LoadPreview(fake, query, 5);
+            popup.ShowForPreview();
+            var timer = new System.Windows.Forms.Timer { Interval = 1200 };
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                var bounds = new Rectangle(popup.Left - 20, popup.Top - 20, popup.Width + 40, popup.Height + 40);
+                using (var shot = new Bitmap(bounds.Width, bounds.Height))
+                {
+                    using (var g = Graphics.FromImage(shot)) g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+                    shot.Save(outPath, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                File.WriteAllText(outPath + ".txt", "glass=" + popup.GlassMode);
+                Application.Exit();
+            };
+            timer.Start();
+            Application.Run(popup);
         }
 
         // Bridge check without UI: wait for a client, send one search, write the reply to outPath.
@@ -570,301 +612,6 @@ namespace KaiFXBar
                 Alt = block.Contains("<modifier.alt>true</modifier.alt>"),
                 Shift = block.Contains("<modifier.shift>true</modifier.shift>")
             };
-        }
-    }
-
-    // ---------------------------------------------------------------- Result row model
-    class Row
-    {
-        public string Key, Name, Kind, Sub;
-        public bool Favorite, Hidden;
-    }
-
-    // ---------------------------------------------------------------- Popup window
-    class Popup : Form
-    {
-        static readonly Color Back = Color.FromArgb(30, 30, 30), Field = Color.FromArgb(43, 43, 43), Border = Color.FromArgb(61, 142, 240);
-        static readonly Color Text1 = Color.FromArgb(235, 235, 235), Text2 = Color.FromArgb(130, 130, 130), Current = Color.FromArgb(47, 79, 120);
-        static readonly string[] Filters = { "", "vfx", "afx", "vtr" };
-        static readonly string[] FilterNames = { "Tất cả", "Video FX", "Audio FX", "Transition" };
-
-        readonly Bridge bridge;
-        readonly TextBox input;
-        readonly ListBox list;
-        readonly Label status, filterLabel;
-        readonly List<Row> rows = new List<Row>();
-        int filter;
-        bool showHidden;
-        int requestId;
-        int lastSearchId;
-        IntPtr returnTo = IntPtr.Zero;
-        readonly Font nameFont = new Font("Segoe UI", 10.5f);
-        readonly Font subFont = new Font("Segoe UI", 8f);
-        readonly Font badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-
-        public Popup(Bridge bridge)
-        {
-            this.bridge = bridge;
-            Text = "Kai-FXBar";
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            TopMost = true;
-            StartPosition = FormStartPosition.Manual;
-            BackColor = Border;
-            Padding = new Padding(1);
-            Size = new Size(560, 380);
-            KeyPreview = true;
-
-            var inner = new Panel { Dock = DockStyle.Fill, BackColor = Back, Padding = new Padding(10) };
-            Controls.Add(inner);
-
-            input = new TextBox
-            {
-                Dock = DockStyle.Top, BorderStyle = BorderStyle.None, BackColor = Field, ForeColor = Text1,
-                Font = new Font("Segoe UI", 14f)
-            };
-            var inputHost = new Panel { Dock = DockStyle.Top, Height = 38, BackColor = Field, Padding = new Padding(10, 6, 10, 4) };
-            inputHost.Controls.Add(input);
-
-            filterLabel = new Label { Dock = DockStyle.Top, Height = 22, ForeColor = Text2, Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleLeft };
-            status = new Label { Dock = DockStyle.Bottom, Height = 22, ForeColor = Text2, Font = new Font("Segoe UI", 9f), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
-
-            list = new ListBox
-            {
-                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Back, ForeColor = Text1,
-                DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 28, IntegralHeight = false
-            };
-            list.DrawItem += DrawRow;
-            list.DoubleClick += delegate { ApplyCurrent(); };
-            list.Click += delegate { input.Focus(); };
-
-            inner.Controls.Add(list);
-            inner.Controls.Add(status);
-            inner.Controls.Add(filterLabel);
-            inner.Controls.Add(inputHost);
-
-            input.TextChanged += delegate { Search(); };
-            KeyDown += OnKey;
-            Deactivate += delegate { if (Visible) HideAndReturn(false); };
-            UpdateFilterLabel();
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x80;      // WS_EX_TOOLWINDOW: not in Alt+Tab
-                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
-                return cp;
-            }
-        }
-
-        protected override bool ProcessDialogKey(Keys keyData)
-        {
-            // Keep Tab / arrows / Enter / Esc for ourselves.
-            if (keyData == Keys.Tab || keyData == (Keys.Tab | Keys.Shift) || keyData == Keys.Up || keyData == Keys.Down ||
-                keyData == Keys.Enter || keyData == Keys.Escape || keyData == Keys.PageUp || keyData == Keys.PageDown)
-            {
-                OnKey(this, new KeyEventArgs(keyData));
-                return true;
-            }
-            return base.ProcessDialogKey(keyData);
-        }
-
-        void UpdateFilterLabel()
-        {
-            filterLabel.Text = "  " + FilterNames[filter] + (showHidden ? "  ·  hiện mục ẩn" : "") +
-                "      Tab: đổi nhóm   Alt+F: ★   Alt+H: ẩn   Enter: áp   Esc: đóng";
-        }
-
-        public void Toggle()
-        {
-            if (Visible) { HideAndReturn(true); return; }
-            ShowPopup();
-        }
-
-        void ShowPopup()
-        {
-            returnTo = Native.GetForegroundWindow();
-            var screen = Screen.FromHandle(returnTo != IntPtr.Zero ? returnTo : Handle);
-            var area = screen.WorkingArea;
-            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + area.Height / 4);
-            input.Text = "";
-            SetStatus(bridge.IsConnected("uxp") ? "" : "Chưa nối được plugin trong Premiere (đang chờ…)", !bridge.IsConnected("uxp"));
-            Show();
-            Native.ForceForeground(Handle);
-            Activate();
-            input.Focus();
-            Search();
-        }
-
-        void HideAndReturn(bool refocus)
-        {
-            Hide();
-            if (refocus && returnTo != IntPtr.Zero) Native.ForceForeground(returnTo);
-        }
-
-        void SetStatus(string text, bool error)
-        {
-            status.Text = text;
-            status.ForeColor = error ? Color.FromArgb(255, 138, 128) : (text.StartsWith("✓") ? Color.FromArgb(143, 224, 166) : Text2);
-        }
-
-        void Search()
-        {
-            lastSearchId = ++requestId;
-            if (!bridge.Send("uxp", new Dictionary<string, object> {
-                { "type", "search" }, { "id", lastSearchId }, { "query", input.Text }, { "kind", Filters[filter] }, { "showHidden", showHidden } }))
-            {
-                rows.Clear();
-                list.Items.Clear();
-                SetStatus("Chưa nối được plugin trong Premiere. Mở Premiere và đợi vài giây.", true);
-            }
-        }
-
-        public void OnResults(Dictionary<string, object> map)
-        {
-            int id = Convert.ToInt32(map["id"]);
-            if (id != lastSearchId) return;
-            rows.Clear();
-            object raw;
-            if (map.TryGetValue("items", out raw) && raw is System.Collections.ArrayList)
-            {
-                foreach (var entry in (System.Collections.ArrayList)raw)
-                {
-                    var item = entry as Dictionary<string, object>;
-                    if (item == null) continue;
-                    rows.Add(new Row
-                    {
-                        Key = Json.Str(item, "key"), Name = Json.Str(item, "name"), Kind = Json.Str(item, "kind"),
-                        Sub = Json.Str(item, "sub"), Favorite = Json.Bool(item, "favorite"), Hidden = Json.Bool(item, "hidden")
-                    });
-                }
-            }
-            int keep = list.SelectedIndex;
-            list.BeginUpdate();
-            list.Items.Clear();
-            foreach (var row in rows) list.Items.Add(row.Name);
-            list.EndUpdate();
-            if (rows.Count > 0) list.SelectedIndex = keep >= 0 && keep < rows.Count && pendingKeepSelection ? keep : 0;
-            pendingKeepSelection = false;
-            if (status.ForeColor != Color.FromArgb(255, 138, 128) || bridge.IsConnected("uxp"))
-            {
-                if (rows.Count == 0)
-                    SetStatus(input.Text.Trim().Length > 0 ? "Không tìm thấy." : "Gõ tên effect / transition. Mục ★ và dùng gần đây hiện ở đây.", false);
-                else if (!status.Text.StartsWith("✓")) SetStatus("", false);
-            }
-        }
-
-        bool pendingKeepSelection;
-
-        // Called on the UI thread when an apply finished (ok or not).
-        public void ShowOutcome(bool ok, string message)
-        {
-            if (ok) { if (OnAppliedOk != null) OnAppliedOk(message); return; }
-            if (!Visible)
-            {
-                Show();
-                Native.ForceForeground(Handle);
-                Activate();
-                input.Focus();
-            }
-            SetStatus(message, true);
-        }
-
-        public Action<string> OnAppliedOk;
-        public Action<string, string, string, IntPtr> ApplyRequested;   // key, kind, name, Premiere window
-
-        public void OnConnection(bool connected)
-        {
-            if (!Visible) return;
-            if (connected) { SetStatus("", false); Search(); }
-            else SetStatus("Mất kết nối với plugin trong Premiere.", true);
-        }
-
-        void ApplyCurrent()
-        {
-            int index = list.SelectedIndex;
-            if (index < 0 || index >= rows.Count) return;
-            var row = rows[index];
-            if (!bridge.IsConnected("uxp")) { SetStatus("Chưa nối được plugin trong Premiere.", true); return; }
-            // Hand focus back to Premiere right away (the edit-point flow presses keys there);
-            // errors re-open the popup.
-            IntPtr premiere = returnTo;
-            HideAndReturn(true);
-            if (ApplyRequested != null) ApplyRequested(row.Key, row.Kind, row.Name, premiere);
-        }
-
-        void Toggle(string what)
-        {
-            int index = list.SelectedIndex;
-            if (index < 0 || index >= rows.Count) return;
-            pendingKeepSelection = true;
-            bridge.Send("uxp", new Dictionary<string, object> { { "type", "toggle" }, { "id", ++requestId }, { "what", what }, { "key", rows[index].Key } });
-            Search();
-        }
-
-        void MoveCursor(int delta)
-        {
-            if (rows.Count == 0) return;
-            int next = list.SelectedIndex + delta;
-            if (delta == 1 || delta == -1) next = (next + rows.Count) % rows.Count;
-            else next = Math.Max(0, Math.Min(rows.Count - 1, next));
-            list.SelectedIndex = next;
-        }
-
-        void OnKey(object sender, KeyEventArgs e)
-        {
-            Keys key = e.KeyCode;
-            if (key == Keys.Escape) { HideAndReturn(true); e.Handled = true; }
-            else if (key == Keys.Enter) { ApplyCurrent(); e.Handled = true; }
-            else if (key == Keys.Down) { MoveCursor(1); e.Handled = true; }
-            else if (key == Keys.Up) { MoveCursor(-1); e.Handled = true; }
-            else if (key == Keys.PageDown) { MoveCursor(8); e.Handled = true; }
-            else if (key == Keys.PageUp) { MoveCursor(-8); e.Handled = true; }
-            else if (key == Keys.Tab)
-            {
-                filter = (filter + (e.Shift ? Filters.Length - 1 : 1)) % Filters.Length;
-                UpdateFilterLabel(); Search(); e.Handled = true;
-            }
-            else if (e.Alt && key == Keys.F) { Toggle("fav"); e.Handled = true; e.SuppressKeyPress = true; }
-            else if (e.Alt && key == Keys.H) { Toggle("hide"); e.Handled = true; e.SuppressKeyPress = true; }
-            else if (e.Alt && key == Keys.A) { showHidden = !showHidden; UpdateFilterLabel(); Search(); e.Handled = true; e.SuppressKeyPress = true; }
-        }
-
-        void DrawRow(object sender, DrawItemEventArgs e)
-        {
-            if (e.Index < 0 || e.Index >= rows.Count) return;
-            var row = rows[e.Index];
-            bool selected = (e.State & DrawItemState.Selected) != 0;
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            using (var bg = new SolidBrush(selected ? Current : Back)) g.FillRectangle(bg, e.Bounds);
-
-            Color badgeColor = row.Kind == "vfx" ? Color.FromArgb(143, 184, 255) : row.Kind == "afx" ? Color.FromArgb(143, 224, 166) : Color.FromArgb(243, 197, 107);
-            string badge = row.Kind == "vfx" ? "V" : row.Kind == "afx" ? "A" : "T";
-            var badgeRect = new Rectangle(e.Bounds.Left + 6, e.Bounds.Top + 6, 16, 16);
-            using (var b = new SolidBrush(badgeColor)) g.FillRectangle(b, badgeRect);
-            TextRenderer.DrawText(g, badge, badgeFont, badgeRect, Color.FromArgb(20, 20, 20), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-
-            int x = badgeRect.Right + 10;
-            Color nameColor = row.Hidden ? Text2 : Text1;
-            var nameSize = TextRenderer.MeasureText(g, row.Name, nameFont);
-            TextRenderer.DrawText(g, row.Name, nameFont, new Point(x, e.Bounds.Top + (e.Bounds.Height - nameSize.Height) / 2), nameColor);
-            if (!string.IsNullOrEmpty(row.Sub))
-            {
-                var subSize = TextRenderer.MeasureText(g, row.Sub, subFont);
-                TextRenderer.DrawText(g, row.Sub, subFont, new Point(x + nameSize.Width + 6, e.Bounds.Top + (e.Bounds.Height - subSize.Height) / 2), Text2);
-            }
-            string marks = (row.Favorite ? "★" : "") + (row.Hidden ? " ⊘" : "");
-            if (marks.Length > 0)
-            {
-                var size = TextRenderer.MeasureText(g, marks, nameFont);
-                TextRenderer.DrawText(g, marks, nameFont, new Point(e.Bounds.Right - size.Width - 8, e.Bounds.Top + (e.Bounds.Height - size.Height) / 2),
-                    row.Favorite ? Color.FromArgb(255, 207, 64) : Color.FromArgb(224, 108, 108));
-            }
         }
     }
 

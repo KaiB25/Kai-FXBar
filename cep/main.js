@@ -22,6 +22,12 @@
         data.id = message.id;
         send(data);
       });
+    } else if (message.type === "qeProbe") {
+      evalScript("kaiFxbarQeProbe()", function (result) {
+        var data;
+        try { data = { lists: JSON.parse(result) }; } catch (e) { data = { error: String(result) }; }
+        data.type = "qeProbe"; data.id = message.id; send(data);
+      });
     } else if (message.type === "ping") {
       send({ type: "pong", id: message.id });
     }

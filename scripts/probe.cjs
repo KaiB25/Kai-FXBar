@@ -6,6 +6,7 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 
 const [type = "diagnose", arg = ""] = process.argv.slice(2);
+const targetRole = process.env.PROBE_ROLE || "uxp";
 const request = { type, id: 1 };
 if (type === "search") request.query = arg;
 if (type === "apply") request.key = arg;
@@ -51,7 +52,7 @@ const server = net.createServer((socket) => {
       if (!fin) continue;
       const msg = JSON.parse(Buffer.concat(message).toString("utf8"));
       message = [];
-      if (msg.type === "hello") { socket.write(frame(JSON.stringify(request))); continue; }
+      if (msg.type === "hello") { if ((msg.role || "uxp") === targetRole) socket.write(frame(JSON.stringify(request))); continue; }
       if (msg.id === 1) {
         console.log(JSON.stringify(msg, null, 2));
         socket.destroy();

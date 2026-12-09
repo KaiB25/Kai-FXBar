@@ -5,9 +5,8 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.3.0";
-  const RESULT_LIMIT = 40;
-
+  const VERSION = "0.4.0";
+  
   let socket = null;
   let open = false;
   let timer = null;
@@ -19,11 +18,12 @@
   }
 
   function resultsFor(query, kind, showHidden) {
-    return C.search(query || "", { kind: kind || "", showHidden: !!showHidden, limit: RESULT_LIMIT }).map((r) => ({
+    return C.browse(query || "", { kind: kind || "", showHidden: !!showHidden }).map((r) => ({
       key: r.item.key,
       name: r.item.name,
       kind: r.item.kind,
-      sub: r.item.duplicate || r.item.kind === "vtr" ? r.item.matchName : "",
+      section: r.section,
+      sub: r.item.duplicate ? r.item.matchName : "",
       favorite: r.favorite,
       hidden: r.hidden
     }));

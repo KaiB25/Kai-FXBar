@@ -66,6 +66,15 @@
     return S.search(core.items, query, state, opts.limit || 60);
   };
 
+  // Grouped list for the popup grid (see KaiSearch.browse).
+  core.browse = function (query, options) {
+    const opts = options || {};
+    const state = Object.assign({}, core.state);
+    state.kindFilter = opts.kind || null;
+    state.showHidden = !!opts.showHidden;
+    return S.browse(core.items, query, state, { limit: opts.limit || 600 });
+  };
+
   core.toggle = function (what, key) {
     const set = what === "hide" ? core.state.hidden : core.state.favorites;
     if (set.has(key)) set.delete(key); else set.add(key);

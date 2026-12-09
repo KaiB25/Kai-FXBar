@@ -66,6 +66,18 @@
       log("catalog video transitions", matchNames.length);
       for (const matchName of matchNames) items.push({ key: "vtr:" + matchName, kind: "vtr", name: pretty(matchName), matchName, alias: matchName });
     } catch (error) { log("catalog video transitions FAILED", String(error)); }
+    // Effects-panel names and folders.
+    const meta = root.KaiMeta;
+    if (meta) {
+      try { await meta.loadCache(uxp.host && uxp.host.version, log); } catch (_) {}
+      for (const item of items) {
+        const info = meta.describe(item);
+        item.uiName = item.name;
+        item.name = info.name;
+        item.group = info.group;
+        if (info.alias) item.alias = info.alias;
+      }
+    }
     // Mark duplicated display names so the UI can show the match name next to them.
     const seen = new Map();
     for (const item of items) seen.set(item.kind + "|" + item.name, (seen.get(item.kind + "|" + item.name) || 0) + 1);
