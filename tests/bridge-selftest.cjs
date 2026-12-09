@@ -9,10 +9,10 @@ const os = require("node:os");
 const exe = path.join(__dirname, "..", "dist", "helper", "Kai-FXBar-Helper.exe");
 const out = path.join(os.tmpdir(), "kai-fxbar-selftest.json");
 try { fs.unlinkSync(out); } catch (_) {}
-const child = spawn(exe, ["--selftest", out], { stdio: "ignore" });
+const child = spawn(exe, ["--selftest", out, "47399"], { stdio: "ignore" });
 
 setTimeout(() => {
-  const ws = new WebSocket("ws://127.0.0.1:47321/kai-fxbar");
+  const ws = new WebSocket("ws://127.0.0.1:47399/kai-fxbar");
   ws.onopen = () => ws.send(JSON.stringify({ type: "hello", role: "selftest", version: "test" }));
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);

@@ -29,7 +29,7 @@ namespace KaiFXBar
         [STAThread]
         static void Main(string[] args)
         {
-            if (args.Length == 2 && args[0] == "--selftest") { SelfTest(args[1]); return; }
+            if (args.Length == 3 && args[0] == "--selftest") { SelfTest(args[1], int.Parse(args[2])); return; }
             bool created;
             using (var mutex = new Mutex(true, "Kai-FXBar-Helper-Singleton", out created))
             {
@@ -42,9 +42,9 @@ namespace KaiFXBar
         }
 
         // Bridge check without UI: wait for a client, send one search, write the reply to outPath.
-        static void SelfTest(string outPath)
+        static void SelfTest(string outPath, int port)
         {
-            var bridge = new Bridge();
+            var bridge = new Bridge(port);
             var done = new ManualResetEvent(false);
             string result = "timeout";
             bridge.ConnectionChanged += (role, connected) =>
@@ -87,7 +87,11 @@ namespace KaiFXBar
     // "uxp" = Kai-FXBar UXP plugin (search + apply), "cep" = Kai-FXBar Companion (ExtendScript reads).
     class Bridge
     {
-        public const int Port = 47321;
+        public const int DefaultPort = 47321;
+        readonly int port;
+        public Bridge() : this(DefaultPort) { }
+        public Bridge(int port) { this.port = port; }
+        public int Port { get { return port; } }
         public event Action<string, Dictionary<string, object>> Message;   // role, message
         public event Action<string, bool> ConnectionChanged;               // role, connected
         TcpListener listener;
@@ -117,7 +121,7 @@ namespace KaiFXBar
 
         public void Start()
         {
-            listener = new TcpListener(IPAddress.Loopback, Port);
+            listener = new TcpListener(IPAddress.Loopback, port);
             listener.Start();
             var thread = new Thread(AcceptLoop) { IsBackground = true, Name = "bridge-accept" };
             thread.Start();
@@ -454,7 +458,13 @@ namespace KaiFXBar
             bool companion = transition && bridge.IsConnected("cep");
             var before = companion ? Snapshot() : null;
             var reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", before != null, "existing", before), 20000);
-            if (reply == null || !Json.Bool(reply, "needEditPoint")) return Outcome(reply, out message);
+            if (reply == null || !Json.Bool(reply, "needEditPoint"))
+            {
+                bool ok = Outcome(reply, out message);
+                if (!ok && transition && before == null)
+                    message += " (Kai-FXBar Companion chưa chạy, nên chưa áp được vào edit point đã chọn: khởi động lại Premiere.)";
+                return ok;
+            }
 
             // Edit-point flow.
             Shortcut shortcut = Shortcut.ForCommand(premiere, "cmd.sequence.applydefaulttransitions");
@@ -905,7 +915,7 @@ namespace KaiFXBar
             try { bridge.Start(); }
             catch (Exception error)
             {
-                MessageBox.Show("Không mở được cổng " + Bridge.Port + ": " + error.Message, "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Không mở được cổng " + bridge.Port + ": " + error.Message, "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
 
             hotkey = new Hotkey();

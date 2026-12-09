@@ -231,9 +231,10 @@
     return list;
   }
 
-  function addOptions(atStart, durationTicks) {
+  function addOptions(atStart, durationTicks, singleSided) {
     const options = ppro.AddTransitionOptions();
     options.setApplyToStart(atStart);
+    if (singleSided && typeof options.setForceSingleSided === "function") options.setForceSingleSided(true);
     if (durationTicks > 0 && ppro.TickTime && typeof ppro.TickTime.createWithTicks === "function") {
       options.setDuration(ppro.TickTime.createWithTicks(String(Math.round(durationTicks))));
     }
@@ -267,15 +268,17 @@
     for (const span of spans) {
       if (!byTrack.has(span.track)) byTrack.set(span.track, await clipInfos(sequence, span.track));
       const clips = byTrack.get(span.track);
-      const inSpan = (time) => time >= span.start - tolerance && time <= span.end + tolerance;
       const near = (x, y) => Math.abs(x - y) <= tolerance;
+      const inside = (time) => time > span.start + tolerance && time < span.end - tolerance;
       let job = null;
-      // 1. a cut between two adjacent clips inside the span (two-sided transition)
-      const left = clips.find((c) => inSpan(c.end) && clips.some((d) => d !== c && near(d.start, c.end)));
-      if (left) job = { item: left.item, atStart: false, cut: left.end };
-      // 2. single-sided at a clip start, 3. single-sided at a clip end
-      if (!job) { const c = clips.find((x) => near(x.start, span.start)); if (c) job = { item: c.item, atStart: true, cut: c.start }; }
-      if (!job) { const c = clips.find((x) => near(x.end, span.end)); if (c) job = { item: c.item, atStart: false, cut: c.end }; }
+      // 1. A cut strictly inside the span: two-sided transition across two adjacent clips.
+      const left = clips.find((c) => inside(c.end) && clips.some((d) => d !== c && near(d.start, c.end)));
+      if (left) job = { item: left.item, atStart: false, cut: left.end, single: false };
+      // 2. The span starts at a clip start: single-sided at that clip's in point (a clip edge next to a
+      //    gap, or only the right side of a cut was selected).
+      if (!job) { const c = clips.find((x) => near(x.start, span.start)); if (c) job = { item: c.item, atStart: true, cut: c.start, single: true }; }
+      // 3. The span ends at a clip end: single-sided at that clip's out point.
+      if (!job) { const c = clips.find((x) => near(x.end, span.end)); if (c) job = { item: c.item, atStart: false, cut: c.end, single: true }; }
       if (!job) { log("replace: no clip edge for span", span); continue; }
       job.duration = span.end - span.start;
       job.ratio = job.duration > 0 ? (job.cut - span.start) / job.duration : null;
@@ -287,11 +290,11 @@
       const actions = [];
       jobs.forEach((job, i) => {
         actions.push(job.item.createRemoveVideoTransitionAction(job.atStart ? positions.START : positions.END));
-        actions.push(job.item.createAddVideoTransitionAction(transitions[i], addOptions(job.atStart, job.duration)));
+        actions.push(job.item.createAddVideoTransitionAction(transitions[i], addOptions(job.atStart, job.duration, job.single)));
       });
       return actions;
     });
-    log("replace", entry.name, jobs.map((j) => ({ atStart: j.atStart, cut: j.cut, duration: j.duration, ratio: j.ratio })));
+    log("replace", entry.name, jobs.map((j) => ({ atStart: j.atStart, single: j.single, cut: j.cut, duration: j.duration, ratio: j.ratio })));
     return { count: jobs.length, mode: "editpoint" };
   }
 

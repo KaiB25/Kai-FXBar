@@ -23,7 +23,7 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
       getStartTime: async () => time(start), getEndTime: async () => time(end),
       getName: async () => item.name,
       getComponentChain: async () => chain,
-      createAddVideoTransitionAction: (tr, o) => ({ type: "transition", clip: item, atStart: o.atStart, duration: o.duration, tr }),
+      createAddVideoTransitionAction: (tr, o) => ({ type: "transition", clip: item, atStart: o.atStart, duration: o.duration, single: o.single, tr }),
       createRemoveVideoTransitionAction: (pos) => ({ type: "remove", clip: item, pos })
     };
     return item;
@@ -33,7 +33,7 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
     VideoFilterFactory: { getMatchNames: async () => ["AE.ADBE Gaussian Blur 2"], getDisplayNames: async () => ["Gaussian Blur"], createComponent: async (m) => ({ m }) },
     AudioFilterFactory: { getDisplayNames: async () => ["DeNoise"], createComponentByDisplayName: async (n, item) => ({ n, item }) },
     TransitionFactory: { getVideoTransitionMatchNames: async () => ["ADBE Cross Dissolve New"], createVideoTransition: async (m) => ({ m }) },
-    AddTransitionOptions() { const o = { atStart: null, duration: null, setApplyToStart(v) { o.atStart = v; return o; }, setDuration(d) { o.duration = d.ticks; return o; } }; return o; },
+    AddTransitionOptions() { const o = { atStart: null, duration: null, single: false, setApplyToStart(v) { o.atStart = v; return o; }, setDuration(d) { o.duration = d.ticks; return o; }, setForceSingleSided(v) { o.single = v; return o; } }; return o; },
     TickTime: { createWithTicks: (ticks) => ({ ticks }) },
     Project: { getActiveProject: async () => project }
   };
@@ -168,4 +168,21 @@ test("replace swaps the default transition at the cut, keeping its duration, in 
   assert.equal(w.log.labels.length, 1);
   const summary = w.log.actions.map((x) => x.type + ":" + x.clip.name + ":" + (x.type === "remove" ? x.pos : (x.atStart ? "start" : "end") + ":" + x.duration));
   assert.deepEqual([...summary], ["remove:A:2", "transition:A:end:" + 25 * FRAME, "remove:C:1", "transition:C:start:" + 25 * FRAME]);
+});
+
+test("replace keeps single-sided shapes: clip edges next to gaps and one side of a cut", async () => {
+  const world = makeWorld();
+  const a = world.clip("video", 0, 0, 2 * T, { name: "A" });
+  const b = world.clip("video", 0, 2 * T, 4 * T, { name: "B" });        // adjacent to A
+  const c = world.clip("video", 0, 6 * T, 9 * T, { name: "C" });        // gap before and after
+  const w = makeWorld({ tracks: [[a, b, c]] });
+  const spans = [
+    { track: 0, start: 2 * T, end: 2 * T + 25 * FRAME },                // only B's in side of the A|B cut
+    { track: 0, start: 6 * T, end: 6 * T + 25 * FRAME },                // C in point (gap before)
+    { track: 0, start: 9 * T - 25 * FRAME, end: 9 * T },                // C out point (gap after)
+    { track: 0, start: 2 * T - 12 * FRAME, end: 2 * T + 13 * FRAME }    // A|B cut, two-sided
+  ];
+  await w.H.replaceTransitions({ kind: "vtr", name: "X", matchName: "x" }, spans);
+  const adds = w.log.actions.filter((x) => x.type === "transition").map((x) => x.clip.name + ":" + (x.atStart ? "start" : "end") + ":" + (x.single ? "single" : "double"));
+  assert.deepEqual([...adds], ["B:start:single", "C:start:single", "C:end:single", "A:end:double"]);
 });
