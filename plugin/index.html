@@ -12,6 +12,7 @@
       <span class="tab" data-kind="vfx">Video FX</span>
       <span class="tab" data-kind="afx">Audio FX</span>
       <span class="tab" data-kind="vtr">Transition</span>
+      <span class="tab" data-kind="preset">Preset</span>
       <span class="spacer"></span>
       <span id="toggle-hidden" class="tool" title="Hiện cả mục đã ẩn">⊘</span>
       <span id="reload" class="tool" title="Đọc lại danh sách effect">⟳</span>
@@ -20,11 +21,20 @@
     <div id="list" class="list"></div>
     <div id="status" class="status"></div>
     <div class="settings">
-      <span class="label">Phím mở popup</span>
-      <input id="hotkey" class="hotkey" type="text" placeholder="bấm tổ hợp phím…" autocomplete="off">
-      <span id="hotkey-save" class="button">Lưu</span>
+      <div class="settings-head">
+        <span class="label">Phím mở popup</span>
+        <input id="hotkey" class="hotkey-current" type="text" readonly>
+      </div>
+      <div class="settings-row">
+        <label class="mod"><input id="hk-ctrl" type="checkbox">Ctrl</label>
+        <label class="mod"><input id="hk-alt" type="checkbox">Alt</label>
+        <label class="mod"><input id="hk-shift" type="checkbox">Shift</label>
+        <label class="mod"><input id="hk-win" type="checkbox">Win</label>
+        <select id="hk-key" class="hk-key"></select>
+        <span id="hotkey-save" class="button">Lưu</span>
+      </div>
+      <div id="hotkey-status" class="hint">Chọn Ctrl/Alt/Shift/Win + phím chính rồi bấm Lưu.</div>
     </div>
-    <div id="hotkey-status" class="hint">Bấm tổ hợp mới (vd Ctrl+Space, Ctrl+Shift+F, F9) rồi Lưu.</div>
   </div>
   <script src="search.js"></script>
   <script src="meta.js"></script>
