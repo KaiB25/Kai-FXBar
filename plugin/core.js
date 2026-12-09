@@ -22,6 +22,9 @@
     }
   }
 
+  core.notify = function (event) { emit(event); };
+  core.hotkey = "";
+
   core.onChange = function (listener) { core.listeners.add(listener); return () => core.listeners.delete(listener); };
 
   core.loadState = function () {

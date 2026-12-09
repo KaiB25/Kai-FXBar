@@ -129,9 +129,12 @@ namespace KaiFXBar
         bool mouseWasDown = true;
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
-        public Popup(Bridge bridge)
+        readonly Settings settings;
+
+        public Popup(Bridge bridge, Settings settings)
         {
             this.bridge = bridge;
+            this.settings = settings ?? new Settings();
             Text = "Kai-FXBar";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -178,19 +181,61 @@ namespace KaiFXBar
         void ApplyScale(float scale)
         {
             s = scale;
-            Size = new Size((int)(546 * s), (int)(392 * s));
+            MinimumSize = new Size((int)(360 * s), (int)(220 * s));
+            Size = new Size((int)(settings.PopupWidth * s), (int)(settings.PopupHeight * s));
+            UpdateRegion();
+            string family = FontExists("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
+            string text = family;
+            fontQuery = new Font(family, 15f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontChip = new Font(text, 12f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontSection = new Font(family, 10f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontTile = new Font(text, 13.5f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontSub = new Font(text, 11f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontStatus = new Font(text, 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        void UpdateRegion()
+        {
             int u0 = Math.Max(2, (int)Math.Round(2 * s));
             var region = new Region(new Rectangle(u0, 0, Width - 2 * u0, Height));
             region.Union(new Rectangle(0, u0, Width, Height - 2 * u0));
             Region = region;
-            string family = FontExists("Cascadia Mono") ? "Cascadia Mono" : "Consolas";
-            string text = family;
-            fontQuery = new Font(family, 14f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontChip = new Font(text, 11f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontSection = new Font(family, 10f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontTile = new Font(text, 12f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontSub = new Font(text, 10f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontStatus = new Font(text, 10.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+
+        // ------------------------------------------------------------ resizing (drag any edge / corner)
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_NCHITTEST = 0x84;
+            if (m.Msg == WM_NCHITTEST && !previewMode)
+            {
+                int lp = m.LParam.ToInt32();
+                var p = PointToClient(new Point((short)(lp & 0xFFFF), (short)((lp >> 16) & 0xFFFF)));
+                int edge = (int)(7 * s);
+                bool left = p.X < edge, right = p.X >= Width - edge, top = p.Y < edge, bottom = p.Y >= Height - edge;
+                int hit = 0;
+                if (top && left) hit = 13; else if (top && right) hit = 14; else if (bottom && left) hit = 16; else if (bottom && right) hit = 17;
+                else if (left) hit = 10; else if (right) hit = 11; else if (top) hit = 12; else if (bottom) hit = 15;
+                if (hit != 0) { m.Result = (IntPtr)hit; return; }
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (fontTile == null) return;
+            UpdateRegion();
+            Relayout();
+            EnsureVisible(selected);
+            Invalidate();
+        }
+
+        protected override void OnResizeEnd(EventArgs e)
+        {
+            base.OnResizeEnd(e);
+            settings.PopupWidth = (int)Math.Round(Width / s);
+            settings.PopupHeight = (int)Math.Round(Height / s);
+            settings.Save();
         }
 
         static bool FontExists(string name)
@@ -215,7 +260,7 @@ namespace KaiFXBar
         {
             var content = ContentRect();
             int columns = Columns;
-            float gap = 4 * s, tileH = 38 * s, headerH = 22 * s;
+            float gap = 4 * s, tileH = 42 * s, headerH = 22 * s;
             float tileW = (content.Width - 7 * s - gap * (columns - 1)) / columns;
             sections.Clear();
             float y = 0;
@@ -619,7 +664,7 @@ namespace KaiFXBar
                 g.SmoothingMode = SmoothingMode.None;
                 g.PixelOffsetMode = PixelOffsetMode.Half;
                 g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                g.TextRenderingHint = TextRenderingHint.SingleBitPerPixelGridFit;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 PaintFrame(g);
                 PaintSearch(g);
                 PaintChips(g);
@@ -767,10 +812,10 @@ namespace KaiFXBar
                 var one = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
                 Color nameColor = row.Hidden ? PxEdge : PxText;
                 using (var brush = new SolidBrush(nameColor))
-                    g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 2.5f * u, textW, fontTile.Height + 2), one);
+                    g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 2 * u, textW, fontTile.Height + 2), one);
                 string sub = string.IsNullOrEmpty(row.Sub) ? KindLabel(row.Kind) : row.Sub;
                 using (var brush = new SolidBrush(isSelected ? ColorTranslator.FromHtml("#c4d3ff") : PxLight))
-                    g.DrawString(sub, fontSub, brush, new RectangleF(textX, r.Y + 2.5f * u + fontTile.Height, textW, fontSub.Height + 2), one);
+                    g.DrawString(sub, fontSub, brush, new RectangleF(textX, r.Y + 2 * u + fontTile.Height, textW, fontSub.Height + 2), one);
                 if (row.Favorite) PixelStar(g, r.Right - 8 * u, r.Y + 3 * u, u);
             }
             g.Restore(state);

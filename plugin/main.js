@@ -150,9 +150,50 @@
     applyAt(Number(row.getAttribute("data-i")));
   }
 
+  // ---- popup shortcut (stored by Kai-FXBar Helper) ----
+  const MODIFIER_KEYS = { Control: 1, Shift: 1, Alt: 1, Meta: 1, OS: 1 };
+  function comboFrom(event) {
+    const parts = [];
+    if (event.ctrlKey) parts.push("Ctrl");
+    if (event.altKey) parts.push("Alt");
+    if (event.shiftKey) parts.push("Shift");
+    if (event.metaKey) parts.push("Win");
+    const key = event.key;
+    if (!key || MODIFIER_KEYS[key]) return parts.join("+") + (parts.length ? "+" : "");
+    let name = key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key;
+    if (name === "Escape") name = "Esc";
+    parts.push(name);
+    return parts.join("+");
+  }
+  function hotkeyStatus(text, tone) {
+    const el = $("hotkey-status");
+    el.textContent = text;
+    el.className = "hint" + (tone ? " " + tone : "");
+  }
+  function mountHotkey() {
+    const input = $("hotkey");
+    input.value = C.hotkey || "";
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Tab") return;
+      if (event.key === "Enter" && !event.ctrlKey && !event.altKey && !event.shiftKey) { saveHotkey(); event.preventDefault(); return; }
+      if (event.key === "Backspace" && !event.ctrlKey && !event.altKey) { input.value = ""; event.preventDefault(); return; }
+      input.value = comboFrom(event);
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    $("hotkey-save").addEventListener("click", saveHotkey);
+  }
+  function saveHotkey() {
+    const spec = $("hotkey").value.trim();
+    if (!spec || spec.endsWith("+")) { hotkeyStatus("Tổ hợp chưa đủ: cần thêm phím chính (vd Space, F, F9).", "err"); return; }
+    if (!globalThis.KaiBridge || !globalThis.KaiBridge.setHotkey(spec)) { hotkeyStatus("Chưa nối được Kai-FXBar Helper.", "err"); return; }
+    hotkeyStatus("Đang lưu " + spec + "…");
+  }
+
   function mount() {
     if (mounted || !$("q")) return;
     mounted = true;
+    mountHotkey();
     renderTabs();
     $("q").addEventListener("input", () => { cursor = 0; refresh(); });
     $("q").addEventListener("keydown", onKey);
@@ -167,7 +208,16 @@
     $("toggle-hidden").addEventListener("click", () => { C.state.showHidden = !C.state.showHidden; renderTabs(); refresh(); focusSearch(); });
     $("reload").addEventListener("click", () => reloadCatalog().then(focusSearch));
     $("diagnose").addEventListener("click", () => diagnose().then(focusSearch));
-    C.onChange((event) => { refresh(); if (event.type === "catalog") catalogStatus(); });
+    C.onChange((event) => {
+      if (event.type === "hotkey") {
+        if (document.activeElement !== $("hotkey") || event.ok) $("hotkey").value = C.hotkey || "";
+        if (event.error) hotkeyStatus(event.error, "err");
+        else if (event.ok) hotkeyStatus("Phím mở popup: " + event.spec + " (chỉ khi Premiere đang được chọn).", "ok");
+        return;
+      }
+      refresh();
+      if (event.type === "catalog") catalogStatus();
+    });
     refresh();
     if (C.items.length) catalogStatus();
   }

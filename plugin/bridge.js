@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.6.0";
+  const VERSION = "0.7.0";
   
   let socket = null;
   let open = false;
@@ -49,6 +49,7 @@
       send({ type: "reloaded", id, message: count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition" });
     } else if (message.type === "config") {
       if (message.presetsPath) C.setPresetsPath(message.presetsPath).catch(() => {});
+      if (message.hotkey && message.hotkey !== C.hotkey) { C.hotkey = message.hotkey; C.notify({ type: "hotkey", ok: true, spec: message.hotkey }); }
       if (typeof message.colorScale === "number") H.setColorScale(message.colorScale);
     } else if (message.type === "diagnose") {
       const report = await H.diagnose(C.items);
@@ -59,6 +60,9 @@
     } else if (message.type === "paramProbe") {
       try { send({ type: "paramProbe", id, data: await H.paramProbe(4) }); }
       catch (error) { send({ type: "paramProbe", id, error: String(error && error.stack || error) }); }
+    } else if (message.type === "hotkeySet") {
+      if (message.ok) C.hotkey = message.spec;
+      C.notify({ type: "hotkey", ok: !!message.ok, spec: message.spec, error: message.error || "" });
     } else if (message.type === "ping") {
       send({ type: "pong", id });
     }
@@ -99,6 +103,12 @@
 
   root.KaiBridge = {
     start() { if (!started) { started = true; connect(); } },
-    connected() { return open; }
+    connected() { return open; },
+    // Ask Kai-FXBar Helper to use another popup shortcut; the answer comes back as a "hotkey" core event.
+    setHotkey(spec) {
+      if (!open) return false;
+      send({ type: "setHotkey", spec: String(spec || "") });
+      return true;
+    }
   };
 })(globalThis);

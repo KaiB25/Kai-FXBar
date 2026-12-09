@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.7.0.0")]
 
 namespace KaiFXBar
 {
@@ -31,6 +31,18 @@ namespace KaiFXBar
         {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { SetProcessDPIAware(); } catch { } }
             if (args.Length == 3 && args[0] == "--selftest") { SelfTest(args[1], int.Parse(args[2])); return; }
+            if (args.Length == 2 && args[0] == "--hotkey-test")
+            {
+                var lines = new List<string>();
+                foreach (var text in new[] { "Ctrl+Space", "ctrl+shift+k", "F9", "Alt+`", "Shift+A", "Ctrl+", "Ctrl+Alt+F12", "Win+Space", "Ctrl+X+Y" })
+                {
+                    HotkeySpec spec; string error;
+                    bool ok = HotkeySpec.TryParse(text, out spec, out error);
+                    lines.Add(text + " => " + (ok ? "OK " + spec + " vk=" + spec.Vk : "ERR " + error));
+                }
+                File.WriteAllLines(args[1], lines.ToArray(), Encoding.UTF8);
+                return;
+            }
             if (args.Length >= 2 && args[0] == "--preview") { Preview(args[1], args.Length > 2 ? args[2] : ""); return; }
             bool created;
             using (var mutex = new Mutex(true, "Kai-FXBar-Helper-Singleton", out created))
@@ -50,7 +62,7 @@ namespace KaiFXBar
         static void Preview(string outPath, string query)
         {
             Application.EnableVisualStyles();
-            var popup = new Popup(new Bridge(47398));
+            var popup = new Popup(new Bridge(47398), new Settings());
             var fake = new List<Row>();
             string[][] data = {
                 new[] { "vtr", "Transition · Dissolve", "Cross Dissolve" }, new[] { "vtr", "Transition · Dissolve", "Dip to Black" },
@@ -358,6 +370,122 @@ namespace KaiFXBar
         }
     }
 
+    // ---------------------------------------------------------------- Hotkey spec ("Ctrl+Space", "Ctrl+Shift+K", "F9")
+    class HotkeySpec
+    {
+        public int Vk;
+        public bool Ctrl, Alt, Shift, Win;
+        public static readonly HotkeySpec Default = new HotkeySpec { Vk = 0x20, Ctrl = true };
+
+        public static bool TryParse(string text, out HotkeySpec spec, out string error)
+        {
+            spec = null; error = null;
+            var result = new HotkeySpec();
+            string key = null;
+            foreach (var raw in (text ?? "").Split('+'))
+            {
+                string part = raw.Trim();
+                if (part.Length == 0) continue;
+                string lower = part.ToLowerInvariant();
+                if (lower == "ctrl" || lower == "control") result.Ctrl = true;
+                else if (lower == "alt") result.Alt = true;
+                else if (lower == "shift") result.Shift = true;
+                else if (lower == "win" || lower == "meta" || lower == "cmd") result.Win = true;
+                else if (key == null) key = part;
+                else { error = "Chỉ được một phím chính (ngoài Ctrl/Alt/Shift/Win)."; return false; }
+            }
+            if (key == null) { error = "Thiếu phím chính, ví dụ Ctrl+Space."; return false; }
+            int vk = KeyCode(key);
+            if (vk == 0) { error = "Không hiểu phím \"" + key + "\"."; return false; }
+            bool function = vk >= 0x70 && vk <= 0x87;
+            if (!result.Ctrl && !result.Alt && !result.Win && !function) { error = "Cần Ctrl, Alt hoặc Win (trừ phím F1–F24) để không vướng lúc gõ chữ."; return false; }
+            result.Vk = vk;
+            spec = result;
+            return true;
+        }
+
+        static int KeyCode(string key)
+        {
+            if (key.Length == 1)
+            {
+                char c = char.ToUpperInvariant(key[0]);
+                if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return c;
+                switch (c) { case '`': return 0xC0; case '-': return 0xBD; case '=': return 0xBB; case '[': return 0xDB; case ']': return 0xDD;
+                    case '\\': return 0xDC; case ';': return 0xBA; case '\'': return 0xDE; case ',': return 0xBC; case '.': return 0xBE; case '/': return 0xBF; case ' ': return 0x20; }
+                return 0;
+            }
+            string k = key.ToLowerInvariant();
+            if (k == "space") return 0x20;
+            if (k == "enter" || k == "return") return 0x0D;
+            if (k == "tab") return 0x09;
+            if (k == "esc" || k == "escape") return 0x1B;
+            if (k == "backquote" || k == "grave") return 0xC0;
+            if (k.Length >= 2 && k[0] == 'f')
+            {
+                int n;
+                if (int.TryParse(k.Substring(1), out n) && n >= 1 && n <= 24) return 0x70 + n - 1;
+            }
+            Keys parsed;
+            if (Enum.TryParse(key, true, out parsed)) return (int)(parsed & Keys.KeyCode);
+            return 0;
+        }
+
+        public override string ToString()
+        {
+            var parts = new List<string>();
+            if (Ctrl) parts.Add("Ctrl");
+            if (Alt) parts.Add("Alt");
+            if (Shift) parts.Add("Shift");
+            if (Win) parts.Add("Win");
+            string key;
+            if (Vk == 0x20) key = "Space";
+            else if (Vk >= 0x70 && Vk <= 0x87) key = "F" + (Vk - 0x70 + 1);
+            else if ((Vk >= 'A' && Vk <= 'Z') || (Vk >= '0' && Vk <= '9')) key = ((char)Vk).ToString();
+            else if (Vk == 0xC0) key = "`";
+            else key = ((Keys)Vk).ToString();
+            parts.Add(key);
+            return string.Join("+", parts.ToArray());
+        }
+    }
+
+    // ---------------------------------------------------------------- Settings (%LOCALAPPDATA%\Kai-FXBar\settings.json)
+    class Settings
+    {
+        public string Hotkey = "Ctrl+Space";
+        public int PopupWidth = 546, PopupHeight = 392;   // logical pixels (96 dpi)
+
+        static string FilePath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kai-FXBar", "settings.json"); } }
+
+        public static Settings Load()
+        {
+            var settings = new Settings();
+            try
+            {
+                if (!File.Exists(FilePath)) return settings;
+                var map = Json.Read(File.ReadAllText(FilePath, Encoding.UTF8));
+                if (map == null) return settings;
+                string hotkey = Json.Str(map, "hotkey");
+                if (hotkey.Length > 0) settings.Hotkey = hotkey;
+                object value;
+                if (map.TryGetValue("popupWidth", out value)) settings.PopupWidth = Math.Max(360, Convert.ToInt32(value));
+                if (map.TryGetValue("popupHeight", out value)) settings.PopupHeight = Math.Max(220, Convert.ToInt32(value));
+            }
+            catch { }
+            return settings;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                File.WriteAllText(FilePath, Json.Write(new Dictionary<string, object> {
+                    { "hotkey", Hotkey }, { "popupWidth", PopupWidth }, { "popupHeight", PopupHeight } }), Encoding.UTF8);
+            }
+            catch { }
+        }
+    }
+
     // ---------------------------------------------------------------- Keyboard hook (Ctrl+Space in Premiere)
     class Hotkey : IDisposable
     {
@@ -373,6 +501,8 @@ namespace KaiFXBar
         readonly HookProc proc;
         IntPtr hook;
         bool swallowUp;
+        int swallowVk;
+        public volatile HotkeySpec Spec = HotkeySpec.Default;
         public Func<bool> Wanted;   // true when the hotkey should fire now (Premiere or the popup in front)
         public Action Pressed;
 
@@ -392,16 +522,19 @@ namespace KaiFXBar
             {
                 int vk = Marshal.ReadInt32(lParam);
                 int msg = wParam.ToInt32();
-                if (vk == VK_SPACE)
+                var spec = Spec;
+                if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && swallowUp && vk == swallowVk) { swallowUp = false; return (IntPtr)1; }
+                if (vk == spec.Vk)
                 {
-                    if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && swallowUp) { swallowUp = false; return (IntPtr)1; }
-                    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && Down(VK_CONTROL) && !Down(VK_MENU) && !Down(VK_SHIFT) && !Down(VK_LWIN) && !Down(VK_RWIN))
+                    bool win = Down(VK_LWIN) || Down(VK_RWIN);
+                    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && Down(VK_CONTROL) == spec.Ctrl && Down(VK_MENU) == spec.Alt && Down(VK_SHIFT) == spec.Shift && win == spec.Win)
                     {
                         bool wanted = false;
                         try { wanted = Wanted != null && Wanted(); } catch { }
                         if (wanted)
                         {
                             swallowUp = true;
+                            swallowVk = vk;
                             if (Pressed != null) Pressed();
                             return (IntPtr)1;
                         }
@@ -655,18 +788,21 @@ namespace KaiFXBar
         readonly Hotkey hotkey;
         readonly NotifyIcon tray;
         readonly Control invoker;
+        readonly Settings settings;
+        ToolStripMenuItem openItem;
 
         public HelperContext()
         {
             invoker = new Control();
             invoker.CreateControl();
-            popup = new Popup(bridge);
+            settings = Settings.Load();
+            popup = new Popup(bridge, settings);
             popup.CreateControl();
             var unused = popup.Handle;
 
             tray = new NotifyIcon { Icon = MakeIcon(), Visible = true, Text = "Kai-FXBar: chờ Premiere" };
             var menu = new ContextMenuStrip();
-            menu.Items.Add("Mở popup (Ctrl+Space trong Premiere)", null, delegate { popup.Toggle(); });
+            openItem = (ToolStripMenuItem)menu.Items.Add("Mở popup", null, delegate { popup.Toggle(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Thoát Kai-FXBar Helper", null, delegate { ExitThread(); });
             tray.ContextMenuStrip = menu;
@@ -677,7 +813,7 @@ namespace KaiFXBar
             bridge.Message += (role, map) => invoker.BeginInvoke((Action)(() => OnMessage(role, map)));
             bridge.ConnectionChanged += (role, connected) => invoker.BeginInvoke((Action)(() =>
             {
-                tray.Text = Truncate("Kai-FXBar: plugin " + (bridge.IsConnected("uxp") ? "✓" : "✗") + " · companion " + (bridge.IsConnected("cep") ? "✓" : "✗"), 63);
+                UpdateTray();
                 if (role == "uxp") popup.OnConnection(connected);
                 if (role == "uxp" && connected) SendConfig(IntPtr.Zero);
             }));
@@ -700,6 +836,8 @@ namespace KaiFXBar
             }
 
             hotkey = new Hotkey();
+            HotkeySpec spec; string parseError;
+            if (HotkeySpec.TryParse(settings.Hotkey, out spec, out parseError)) hotkey.Spec = spec;
             hotkey.Wanted = () =>
             {
                 IntPtr fg = Native.GetForegroundWindow();
@@ -707,6 +845,7 @@ namespace KaiFXBar
                 return Native.ProcessNameOf(fg).StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase);
             };
             hotkey.Pressed = () => invoker.BeginInvoke((Action)(() => popup.Toggle()));
+            UpdateTray();
             if (!hotkey.Installed)
                 MessageBox.Show("Không cài được bắt phím Ctrl+Space.", "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
@@ -714,16 +853,41 @@ namespace KaiFXBar
         // Tells the plugin where Premiere keeps the effect presets (it re-reads them each time).
         void SendConfig(IntPtr premiere)
         {
+            string hotkeyText = hotkey.Spec.ToString();
             ThreadPool.QueueUserWorkItem(delegate
             {
+                var message = new Dictionary<string, object> { { "type", "config" }, { "hotkey", hotkeyText } };
                 string presets = PremiereProfile.PresetsFile(premiere);
-                if (presets != null) bridge.Send("uxp", new Dictionary<string, object> { { "type", "config" }, { "presetsPath", presets } });
+                if (presets != null) message["presetsPath"] = presets;
+                bridge.Send("uxp", message);
             });
         }
 
         void OnMessage(string role, Dictionary<string, object> map)
         {
-            if (role == "uxp" && Json.Str(map, "type") == "results") popup.OnResults(map);
+            string type = Json.Str(map, "type");
+            if (role == "uxp" && type == "results") popup.OnResults(map);
+            else if (role == "uxp" && type == "setHotkey")
+            {
+                HotkeySpec spec; string error;
+                bool ok = HotkeySpec.TryParse(Json.Str(map, "spec"), out spec, out error);
+                if (ok)
+                {
+                    hotkey.Spec = spec;
+                    settings.Hotkey = spec.ToString();
+                    settings.Save();
+                    UpdateTray();
+                }
+                bridge.Send("uxp", new Dictionary<string, object> {
+                    { "type", "hotkeySet" }, { "replyTo", map.ContainsKey("id") ? map["id"] : null }, { "ok", ok },
+                    { "spec", hotkey.Spec.ToString() }, { "error", error ?? "" } });
+            }
+        }
+
+        void UpdateTray()
+        {
+            tray.Text = Truncate("Kai-FXBar (" + hotkey.Spec + ") · plugin " + (bridge.IsConnected("uxp") ? "✓" : "✗") + " · companion " + (bridge.IsConnected("cep") ? "✓" : "✗"), 63);
+            if (openItem != null) openItem.Text = "Mở popup (" + hotkey.Spec + " trong Premiere)";
         }
 
         static string Truncate(string text, int max) { return text.Length <= max ? text : text.Substring(0, max - 1) + "…"; }
