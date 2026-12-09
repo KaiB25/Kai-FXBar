@@ -99,7 +99,7 @@
   };
 
   core.counts = function () {
-    const count = { vfx: 0, afx: 0, vtr: 0 };
+    const count = { vfx: 0, afx: 0, vtr: 0, atr: 0, preset: 0 };
     for (const item of core.items) count[item.kind] = (count[item.kind] || 0) + 1;
     return count;
   };

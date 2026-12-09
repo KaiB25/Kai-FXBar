@@ -142,6 +142,21 @@
     return { name, group: group || "Khác", alias };
   }
 
-  root.KaiMeta = { loadCache, describe, parseCache, clean };
+  // Video effects Premiere knows (plugin cache) that the UXP factory does not list. Transition-only
+  // folders and internal components are left out; callers still check createComponent works.
+  const TRANSITION_FOLDERS = /^(Dissolve|Wipe|Slide|Iris|Page Peel|Zoom|Lights & Blurs|Transformers|Animation|Grunge & Distort|Smart Tools|Text|Transition)$/;
+  const INTERNAL = /SourceSettings|^AE.ADBE (Shape|Text|Graphic|Motion|Opacity|AEMask)/;
+  function unlistedEffects(listed) {
+    const out = [];
+    if (!cache) return out;
+    for (const [matchName, info] of cache) {
+      if (listed.has(matchName) || INTERNAL.test(matchName)) continue;
+      if (!info.group || TRANSITION_FOLDERS.test(info.group) || /Importer/.test(info.group)) continue;
+      out.push({ matchName, name: info.name, group: info.group });
+    }
+    return out;
+  }
+
+  root.KaiMeta = { loadCache, describe, parseCache, clean, unlistedEffects };
   if (typeof module !== "undefined" && module.exports) module.exports = root.KaiMeta;
 })(typeof globalThis !== "undefined" ? globalThis : this);

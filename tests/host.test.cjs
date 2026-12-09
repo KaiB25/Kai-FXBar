@@ -67,7 +67,7 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
 test("catalog lists video, audio, transitions", async () => {
   const { H } = makeWorld();
   const items = await H.loadCatalog();
-  assert.deepEqual(JSON.parse(JSON.stringify(items.map((i) => i.kind + ":" + i.name))), ["vfx:Gaussian Blur", "afx:DeNoise", "vtr:Cross Dissolve"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(items.map((i) => i.kind + ":" + i.name))), ["vfx:Gaussian Blur", "afx:DeNoise", "vtr:Cross Dissolve", "atr:Constant Gain", "atr:Constant Power", "atr:Exponential Fade"]);
 });
 
 test("video effect goes only to selected video clips, one transaction", async () => {

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.kai.fxbar.cep" ExtensionBundleVersion="0.3.0" ExtensionBundleName="Kai-FXBar Companion">
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.kai.fxbar.cep" ExtensionBundleVersion="0.9.0" ExtensionBundleName="Kai-FXBar Companion">
   <ExtensionList>
-    <Extension Id="com.kai.fxbar.cep.headless" Version="0.3.0"/>
+    <Extension Id="com.kai.fxbar.cep.headless" Version="0.9.0"/>
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>

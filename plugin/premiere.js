@@ -78,6 +78,24 @@
         if (info.alias) item.alias = info.alias;
       }
     }
+    // Effects the factory does not list but can still create (Echo, Lens Flare, Timewarp...).
+    if (meta && meta.unlistedEffects) {
+      const listed = new Set(items.map((item) => item.matchName));
+      let added = 0;
+      for (const extra of meta.unlistedEffects(listed)) {
+        try {
+          const component = await ppro.VideoFilterFactory.createComponent(extra.matchName);
+          if (!component) continue;
+        } catch (_) { continue; }
+        items.push({ key: "vfx:" + extra.matchName, kind: "vfx", name: extra.name, uiName: extra.name, group: extra.group, matchName: extra.matchName });
+        added++;
+      }
+      log("catalog unlisted video effects added", added);
+    }
+    // Audio transitions: applied through the CEP companion (QE), not UXP.
+    for (const name of ["Constant Gain", "Constant Power", "Exponential Fade"]) {
+      items.push({ key: "atr:" + name, kind: "atr", name, uiName: name, group: "Crossfade", matchName: "" });
+    }
     // Mark duplicated display names so the UI can show the match name next to them.
     const seen = new Map();
     for (const item of items) seen.set(item.kind + "|" + item.name, (seen.get(item.kind + "|" + item.name) || 0) + 1);
@@ -618,7 +636,18 @@
     return runPresetJobs(project, entry, jobs, missing, targets.length, selected.length);
   }
 
+  // Dev, read only: can these match names be created even though the factory does not list them?
+  async function tryCreate(matchNames) {
+    const out = {};
+    for (const name of matchNames || []) {
+      try { const c = await ppro.VideoFilterFactory.createComponent(name); out[name] = c ? "ok" : "null"; }
+      catch (error) { out[name] = "ERR " + String(error && error.message || error); }
+    }
+    return out;
+  }
+
   async function apply(entry, options) {
+    if (entry.kind === "atr") throw new UserError("Audio transition chỉ áp được từ popup (cần Kai-FXBar Companion).");
     if (entry.kind === "preset") return entry.preset && entry.preset.kind === "audio" ? applyAudioPreset(entry) : applyPreset(entry);
     if (entry.kind === "vtr") return applyTransition(entry, options);
     return applyEffect(entry);
@@ -699,5 +728,5 @@
     return report;
   }
 
-  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, paramProbe, loadPresetFile, setColorScale: (value) => { COLOR_SCALE = value; }, log, UserError, NeedEditPoint };
+  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, paramProbe, tryCreate, loadPresetFile, setColorScale: (value) => { COLOR_SCALE = value; }, log, UserError, NeedEditPoint };
 })(globalThis);

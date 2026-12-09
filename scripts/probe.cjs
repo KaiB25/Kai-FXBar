@@ -11,6 +11,7 @@ const request = { type, id: 1 };
 if (type === "search") request.query = arg;
 if (type === "apply") request.key = arg;
 if (type === "debugTrack") request.track = Number(arg);
+if (type === "tryCreate") request.names = arg.split("|");
 
 function frame(text) {
   const payload = Buffer.from(text, "utf8");

@@ -66,11 +66,11 @@
   }
 
   // Filter prefixes: "v:" video effects, "a:" audio effects, "t:" transitions, "p:" presets.
-  const KIND_PREFIX = { v: "vfx", a: "afx", t: "vtr", p: "preset" };
+  const KIND_PREFIX = { v: "vfx", a: "afx", t: "vtr", p: "preset", x: "atr" };
 
   function parseQuery(raw) {
     const text = String(raw || "");
-    const match = /^\s*([vatp]):\s*(.*)$/i.exec(text);
+    const match = /^\s*([vatpx]):\s*(.*)$/i.exec(text);
     if (match) return { kind: KIND_PREFIX[match[1].toLowerCase()], text: match[2] };
     return { kind: null, text };
   }
@@ -118,8 +118,8 @@
   // Grouped list for the popup grid: [{ item, score, favorite, hidden, section }] in display order.
   // Transitions come first, then video effects, then audio effects; inside a kind, folders are ordered by
   // their best match (alphabetically when browsing). With an empty query, favourites and recents lead.
-  const KIND_RANK = { vtr: 0, preset: 1, vfx: 2, afx: 3 };
-  const KIND_TITLE = { vtr: "Transition", vfx: "Video", afx: "Audio", preset: "Preset" };
+  const KIND_RANK = { vtr: 0, atr: 0.5, preset: 1, vfx: 2, afx: 3 };
+  const KIND_TITLE = { vtr: "Transition", atr: "Audio Transition", vfx: "Video", afx: "Audio", preset: "Preset" };
 
   function browse(items, rawQuery, state, options) {
     const opts = options || {};

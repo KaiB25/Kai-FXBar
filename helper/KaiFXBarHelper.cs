@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.8.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.9.0.0")]
 
 namespace KaiFXBar
 {
@@ -591,6 +591,90 @@ namespace KaiFXBar
         }
     }
 
+    // ---------------------------------------------------------------- Keep the floating panel on top
+    // The Kai-FXBar UXP panel, when undocked, lives in an owned "DroverLord" window of Premiere and can end
+    // up under other floating panels. Find it (its shortcut field shows the current hotkey) and make it
+    // topmost while Premiere is in front; drop topmost when another app is active.
+    class PanelPinner
+    {
+        delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd, int msg, IntPtr wParam, StringBuilder lParam, int flags, int timeout, out IntPtr result);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+        readonly Func<string> marker;
+        readonly Func<IntPtr> popup;
+        IntPtr panel = IntPtr.Zero;
+        bool topmost;
+        DateTime nextScan = DateTime.MinValue;
+
+        public PanelPinner(Func<string> marker, Func<IntPtr> popup) { this.marker = marker; this.popup = popup; }
+
+        static string ClassOf(IntPtr hwnd) { var sb = new StringBuilder(128); GetClassName(hwnd, sb, 128); return sb.ToString(); }
+
+        static string TextOf(IntPtr hwnd)
+        {
+            var sb = new StringBuilder(256);
+            IntPtr result;
+            SendMessageTimeout(hwnd, 0x000D, (IntPtr)256, sb, 0x0002, 100, out result);   // WM_GETTEXT, SMTO_ABORTIFHUNG
+            return sb.ToString();
+        }
+
+        IntPtr Find(uint pid, string text)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows((hwnd, l) =>
+            {
+                uint owner;
+                Native.GetWindowThreadProcessId(hwnd, out owner);
+                if (owner != pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, 4) == IntPtr.Zero) return true;   // GW_OWNER
+                if (!ClassOf(hwnd).StartsWith("DroverLord")) return true;
+                bool match = false;
+                EnumChildWindows(hwnd, (child, l2) =>
+                {
+                    if (ClassOf(child) == "Edit" && TextOf(child) == text) { match = true; return false; }
+                    return true;
+                }, IntPtr.Zero);
+                if (match) { found = hwnd; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public void Tick()
+        {
+            try
+            {
+                IntPtr fg = Native.GetForegroundWindow();
+                uint fgPid;
+                Native.GetWindowThreadProcessId(fg, out fgPid);
+                bool premiereFront = fg == popup() || Native.ProcessNameOf(fg).StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase);
+                if (premiereFront && ClassOf(fg) == "#32770") premiereFront = false;   // Premiere dialogs stay above the panel
+
+                if (panel != IntPtr.Zero && !IsWindow(panel)) { panel = IntPtr.Zero; topmost = false; }
+                if (panel == IntPtr.Zero && premiereFront && DateTime.UtcNow >= nextScan && fg != popup())
+                {
+                    nextScan = DateTime.UtcNow.AddSeconds(2);
+                    panel = Find(fgPid, marker());
+                    topmost = false;
+                }
+                if (panel == IntPtr.Zero) return;
+                if (!IsWindowVisible(panel)) { panel = IntPtr.Zero; return; }   // docked again or closed
+                if (premiereFront != topmost)
+                {
+                    SetWindowPos(panel, premiereFront ? new IntPtr(-1) : new IntPtr(-2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+                    topmost = premiereFront;
+                }
+            }
+            catch { }
+        }
+    }
+
     // ---------------------------------------------------------------- Apply orchestration
     // Effects and transitions on selected clips: one request to the UXP plugin.
     // Transition with nothing selected (edit points selected in the timeline): the companion reads the
@@ -609,19 +693,41 @@ namespace KaiFXBar
             return map;
         }
 
-        System.Collections.ArrayList Snapshot()
+        // Calls a kaiFxbar* ExtendScript function in the companion; returns its result object or null.
+        Dictionary<string, object> Jsx(string fn, object args, int timeoutMs)
         {
+            var reply = bridge.Request("cep", Msg("type", "jsx", "fn", fn, "args", args), timeoutMs);
+            if (reply == null || reply.ContainsKey("error")) return null;
+            object result;
+            return reply.TryGetValue("result", out result) ? result as Dictionary<string, object> : null;
+        }
+
+        static System.Collections.ArrayList List(Dictionary<string, object> map, string key)
+        {
+            object raw;
+            return map != null && map.TryGetValue(key, out raw) ? raw as System.Collections.ArrayList : null;
+        }
+
+        // All transitions [{kind:"v"|"a", track, start, end}] (falls back to the old video-only snapshot).
+        System.Collections.ArrayList Transitions()
+        {
+            var all = List(Jsx("kaiFxbarAllTransitions", null, 4000), "transitions");
+            if (all != null) return all;
             var reply = bridge.Request("cep", Msg("type", "snapshot"), 4000);
             if (reply == null || reply.ContainsKey("error")) return null;
-            object raw;
-            return reply.TryGetValue("transitions", out raw) ? raw as System.Collections.ArrayList : null;
+            var video = List(reply, "transitions");
+            if (video == null) return null;
+            foreach (var entry in video) { var map = entry as Dictionary<string, object>; if (map != null) map["kind"] = "v"; }
+            return video;
         }
+
+        static string Kind(object entry) { var map = entry as Dictionary<string, object>; return map != null && map.ContainsKey("kind") ? Convert.ToString(map["kind"]) : "v"; }
 
         static string SpanKey(object entry)
         {
             var map = entry as Dictionary<string, object>;
             if (map == null) return "";
-            return Convert.ToString(map["track"]) + ":" + Convert.ToString(map["start"]) + ":" + Convert.ToString(map["end"]);
+            return Kind(entry) + ":" + Convert.ToString(map["track"]) + ":" + Convert.ToString(map["start"]) + ":" + Convert.ToString(map["end"]);
         }
 
         static bool Outcome(Dictionary<string, object> reply, out string message)
@@ -631,12 +737,37 @@ namespace KaiFXBar
             return Json.Bool(reply, "ok");
         }
 
+        // Presses a Premiere command's shortcut and returns the transitions that appeared, or null.
+        System.Collections.ArrayList PressAndDiff(IntPtr premiere, string command, Shortcut fallback, System.Collections.ArrayList before, out string error)
+        {
+            error = null;
+            Shortcut shortcut = Shortcut.ForCommand(premiere, command, fallback);
+            if (shortcut == null) { error = "Chưa gán phím cho lệnh Premiere " + command + "."; return null; }
+            Thread.Sleep(120);
+            if (Native.GetForegroundWindow() != premiere) { Native.ForceForeground(premiere); Thread.Sleep(150); }
+            var seen = new HashSet<string>();
+            foreach (var entry in before) seen.Add(SpanKey(entry));
+            shortcut.Press();
+            var added = new System.Collections.ArrayList();
+            for (int attempt = 0; attempt < 14 && added.Count == 0; attempt++)
+            {
+                Thread.Sleep(attempt == 0 ? 200 : 150);
+                var after = Transitions();
+                if (after == null) continue;
+                foreach (var entry in after) if (!seen.Contains(SpanKey(entry))) added.Add(entry);
+            }
+            return added;
+        }
+
         public bool Apply(string key, string kind, IntPtr premiere, out string message)
         {
+            if (kind == "atr") return ApplyAudioTransition(key, premiere, out message);
             bool transition = kind == "vtr";
             bool companion = transition && bridge.IsConnected("cep");
-            var before = companion ? Snapshot() : null;
-            var reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", before != null, "existing", before), 20000);
+            var before = companion ? Transitions() : null;
+            System.Collections.ArrayList beforeVideo = null;
+            if (before != null) { beforeVideo = new System.Collections.ArrayList(); foreach (var e in before) if (Kind(e) == "v") beforeVideo.Add(e); }
+            var reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", before != null, "existing", beforeVideo), 20000);
             if (reply == null || !Json.Bool(reply, "needEditPoint"))
             {
                 bool ok = Outcome(reply, out message);
@@ -645,35 +776,64 @@ namespace KaiFXBar
                 return ok;
             }
 
-            // Edit-point flow.
-            Shortcut shortcut = Shortcut.ForCommand(premiere, "cmd.sequence.applydefaulttransitions");
-            if (shortcut == null)
+            // Edit-point flow: Premiere's "Apply Default Transitions to Selection" on the selected edit points.
+            string error;
+            var added = PressAndDiff(premiere, "cmd.sequence.applydefaulttransitions", new Shortcut { Vk = 0x44, Shift = true }, before, out error);
+            if (added == null) { message = error; return false; }
+            var video = new System.Collections.ArrayList();
+            var audio = new System.Collections.ArrayList();
+            foreach (var entry in added) (Kind(entry) == "a" ? audio : video).Add(entry);
+            // Linked audio edit points get Premiere's default audio transition too: take those back out.
+            if (audio.Count > 0) Jsx("kaiFxbarRemoveTransitions", Msg("spans", audio), 8000);
+            if (video.Count == 0)
             {
-                message = "Chưa gán phím cho lệnh Premiere \"Apply Default Transitions to Selection\" (Sequence menu).";
-                return false;
-            }
-            Thread.Sleep(120);
-            if (Native.GetForegroundWindow() != premiere) { Native.ForceForeground(premiere); Thread.Sleep(150); }
-            var seen = new HashSet<string>();
-            foreach (var entry in before) seen.Add(SpanKey(entry));
-            shortcut.Press();
-
-            var added = new System.Collections.ArrayList();
-            for (int attempt = 0; attempt < 14 && added.Count == 0; attempt++)
-            {
-                Thread.Sleep(attempt == 0 ? 200 : 150);
-                var after = Snapshot();
-                if (after == null) continue;
-                foreach (var entry in after) if (!seen.Contains(SpanKey(entry))) added.Add(entry);
-            }
-            if (added.Count == 0)
-            {
-                // No edit point was selected: use the cut under the playhead instead.
-                reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", false, "existing", before), 20000);
+                reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", false, "existing", beforeVideo), 20000);
                 return Outcome(reply, out message);
             }
-            reply = bridge.Request("uxp", Msg("type", "replace", "key", key, "spans", added), 20000);
+            reply = bridge.Request("uxp", Msg("type", "replace", "key", key, "spans", video), 20000);
             return Outcome(reply, out message);
+        }
+
+        // Audio transitions (Constant Gain / Power, Exponential Fade) go through the companion (QE).
+        // Selected audio clips: both edges. Otherwise Premiere's "Apply Default Audio Transition" picks the
+        // selected edit point or the cut under the playhead, and the default is swapped for the chosen one.
+        bool ApplyAudioTransition(string key, IntPtr premiere, out string message)
+        {
+            string name = key.StartsWith("atr:") ? key.Substring(4) : key;
+            if (!bridge.IsConnected("cep")) { message = "Audio transition cần Kai-FXBar Companion: khởi động lại Premiere."; return false; }
+            var forSelection = Jsx("kaiFxbarAudioEdgesForSelection", Msg("durationTicks", 0), 8000);
+            if (forSelection == null) { message = "Companion chưa có lệnh audio transition: khởi động lại Premiere để nạp bản mới."; return false; }
+            var edges = List(forSelection, "edges");
+            int selectedClips = Convert.ToInt32(forSelection.ContainsKey("selected") ? forSelection["selected"] : 0);
+            if (selectedClips > 0)
+            {
+                if (edges == null || edges.Count == 0) { message = "Các clip tiếng đã chọn đều có transition ở hai đầu rồi."; return false; }
+                return AddAudio(name, edges, "đầu clip", out message);
+            }
+            var before = Transitions();
+            if (before == null) { message = "Không đọc được transition hiện có."; return false; }
+            string error;
+            var added = PressAndDiff(premiere, "cmd.sequence.applydefaultaudiotransition", new Shortcut { Vk = 0x44, Ctrl = true, Shift = true }, before, out error);
+            if (added == null) { message = error; return false; }
+            var audio = new System.Collections.ArrayList();
+            foreach (var entry in added) if (Kind(entry) == "a") audio.Add(entry);
+            if (audio.Count == 0) { message = "Không có điểm cắt audio: chọn clip tiếng, chọn edit point, hoặc đặt playhead đúng điểm cắt (track đang target)."; return false; }
+            var mapped = List(Jsx("kaiFxbarAudioEdgesForSpans", Msg("spans", audio), 8000), "edges");
+            Jsx("kaiFxbarRemoveTransitions", Msg("spans", audio), 8000);
+            if (mapped == null || mapped.Count == 0) { message = "Không xác định được điểm cắt audio vừa áp."; return false; }
+            return AddAudio(name, mapped, "điểm cắt", out message);
+        }
+
+        bool AddAudio(string name, System.Collections.ArrayList edges, string where, out string message)
+        {
+            var result = Jsx("kaiFxbarAddAudioTransitions", Msg("name", name, "edges", edges), 15000);
+            if (result == null) { message = "Companion không phản hồi khi thêm audio transition."; return false; }
+            if (result.ContainsKey("error")) { message = Json.Str(result, "error"); return false; }
+            int count = Convert.ToInt32(result["added"]);
+            var errors = List(result, "errors");
+            message = count > 0 ? "✓ " + name + ": " + count + " " + where + (errors != null && errors.Count > 0 ? " · lỗi " + errors.Count : "") :
+                "Không thêm được " + name + (errors != null && errors.Count > 0 ? ": " + Convert.ToString(errors[0]) : ".");
+            return count > 0;
         }
     }
 
@@ -740,9 +900,8 @@ namespace KaiFXBar
         // Premiere stores layouts in Documents\Adobe\Premiere Pro\<major>.0\Profile-*\Win\<name>.kys and
         // names the active one in "Adobe Premiere Pro Prefs" (FE.Prefs.Shortcuts.Filename).
         // Returns null when the command has no shortcut; the Premiere default when the files are missing.
-        public static Shortcut ForCommand(IntPtr premiereWindow, string command)
+        public static Shortcut ForCommand(IntPtr premiereWindow, string command, Shortcut fallback)
         {
-            var fallback = new Shortcut { Vk = 0x44, Shift = true };   // Shift+D (Premiere default)
             try
             {
                 string found = PremiereProfile.Find(premiereWindow);
@@ -792,6 +951,7 @@ namespace KaiFXBar
         readonly Control invoker;
         readonly Settings settings;
         ToolStripMenuItem openItem;
+        System.Windows.Forms.Timer pinTimer;
 
         public HelperContext()
         {
@@ -848,6 +1008,10 @@ namespace KaiFXBar
             };
             hotkey.Pressed = () => invoker.BeginInvoke((Action)(() => popup.Toggle()));
             UpdateTray();
+            var pinner = new PanelPinner(() => hotkey.Spec.ToString(), () => popup.Handle);
+            pinTimer = new System.Windows.Forms.Timer { Interval = 400 };
+            pinTimer.Tick += delegate { pinner.Tick(); };
+            pinTimer.Start();
             if (!hotkey.Installed)
                 MessageBox.Show("Không cài được bắt phím Ctrl+Space.", "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }

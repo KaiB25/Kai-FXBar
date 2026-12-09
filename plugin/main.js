@@ -6,8 +6,8 @@
   const C = globalThis.KaiCore;
   const H = globalThis.KaiHost;
 
-  const KIND_LABEL = { vfx: "Video FX", afx: "Audio FX", vtr: "Transition", preset: "Preset" };
-  const KIND_SHORT = { vfx: "V", afx: "A", vtr: "T", preset: "P" };
+  const KIND_LABEL = { vfx: "Video FX", afx: "Audio FX", vtr: "Transition", preset: "Preset", atr: "Audio Transition" };
+  const KIND_SHORT = { vfx: "V", afx: "A", vtr: "T", preset: "P", atr: "X" };
   const FILTERS = [null, "vfx", "afx", "vtr"];
 
   let results = [];

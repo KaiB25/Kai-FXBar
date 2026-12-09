@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.8.0";
+  const VERSION = "0.9.0";
   
   let socket = null;
   let open = false;
@@ -52,6 +52,7 @@
       if (message.hotkey && message.hotkey !== C.hotkey) { C.hotkey = message.hotkey; C.notify({ type: "hotkey", ok: true, spec: message.hotkey }); }
       if (typeof message.colorScale === "number") H.setColorScale(message.colorScale);
     } else if (message.type === "diagnose") {
+      try { await C.start(); } catch (_) {}
       const report = await H.diagnose(C.items);
       send({ type: "diagnosed", id, report });
     } else if (message.type === "debugTrack") {
@@ -63,6 +64,8 @@
     } else if (message.type === "hotkeySet") {
       if (message.ok) C.hotkey = message.spec;
       C.notify({ type: "hotkey", ok: !!message.ok, spec: message.spec, error: message.error || "" });
+    } else if (message.type === "tryCreate") {
+      send({ type: "tryCreate", id, data: await H.tryCreate(message.names) });
     } else if (message.type === "ping") {
       send({ type: "pong", id });
     }
