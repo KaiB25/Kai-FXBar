@@ -571,6 +571,7 @@ namespace KaiFXBar
                         return (IntPtr)1;
                     }
                 }
+                if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && swallowUp && vk == swallowVk) return (IntPtr)1;   // auto-repeat while held
                 if (vk == spec.Vk && DateTime.UtcNow >= SuspendedUntil)
                 {
                     bool win = Down(VK_LWIN) || Down(VK_RWIN);

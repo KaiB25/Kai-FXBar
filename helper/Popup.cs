@@ -104,6 +104,7 @@ namespace KaiFXBar
         readonly Timer caretTimer = new Timer { Interval = 530 };
         string query = "";
         bool selectAll;
+        DateTime shownAt = DateTime.MinValue;
         bool caretOn = true;
         int filter;
         bool showHidden;
@@ -155,10 +156,22 @@ namespace KaiFXBar
             {
                 if (!Visible) { outsideTimer.Stop(); return; }
                 bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
-                if (down && !mouseWasDown && !Bounds.Contains(Cursor.Position)) { Log("outside click"); HideAndReturn(false); }
+                if (down && !mouseWasDown && !Bounds.Contains(Cursor.Position) && (DateTime.UtcNow - shownAt).TotalMilliseconds > 300) { Log("outside click"); HideAndReturn(false); }
                 mouseWasDown = down;
             };
-            Deactivate += delegate { Log("deactivate visible=" + Visible + " fg=" + Describe(Native.GetForegroundWindow())); if (Visible && !previewMode) HideAndReturn(false); };
+            Deactivate += delegate
+            {
+                Log("deactivate visible=" + Visible + " fg=" + Describe(Native.GetForegroundWindow()));
+                if (!Visible || previewMode) return;
+                // Premiere grabs focus back for its floating panel right after the popup appears: during
+                // the first moments take focus back instead of closing (otherwise it takes two presses).
+                if ((DateTime.UtcNow - shownAt).TotalMilliseconds < 700)
+                {
+                    BeginInvoke((Action)(() => { if (Visible) { Native.ForceForeground(Handle); Activate(); } }));
+                    return;
+                }
+                HideAndReturn(false);
+            };
             Activated += delegate { Log("activated"); };
             MouseWheel += OnWheel;
         }
@@ -317,6 +330,8 @@ namespace KaiFXBar
             try
             {
                 string path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kai-FXBar", "helper.log");
+                var info = new System.IO.FileInfo(path);
+                if (info.Exists && info.Length > 256 * 1024) info.Delete();   // keep the log small
                 System.IO.File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss.fff") + " " + text + Environment.NewLine);
             }
             catch { }
@@ -352,14 +367,13 @@ namespace KaiFXBar
             contextMode = "auto";
             selected = rows.Count > 0 ? 0 : -1;
             SetStatus(bridge.IsConnected("uxp") ? "" : "Chưa nối được plugin trong Premiere (đang chờ…)", !bridge.IsConnected("uxp"));
+            shownAt = DateTime.UtcNow;
             Show();
             Native.ForceForeground(Handle);
             Activate();
-            Log("shown fg=" + Describe(Native.GetForegroundWindow()) + " me=" + Handle.ToString("X"));
+            Log("shown fg=" + Describe(Native.GetForegroundWindow()) + " me=" + Handle.ToString("X") + " at=" + Bounds + " visible=" + Visible + " cursor=" + Cursor.Position);
             caretOn = true;
             caretTimer.Start();
-            mouseWasDown = true;
-            outsideTimer.Start();
             Search();
             Invalidate();
         }
@@ -458,8 +472,6 @@ namespace KaiFXBar
                 Native.ForceForeground(Handle);
                 Activate();
                 caretTimer.Start();
-                mouseWasDown = true;
-                outsideTimer.Start();
             }
             SetStatus(message, true);
         }
