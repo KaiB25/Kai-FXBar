@@ -134,7 +134,6 @@ body {
 }
 .hotkey-current {
   flex: 1;
-  cursor: pointer;
   color: #ffcd75;
   font-weight: bold;
   font-size: 12px;
@@ -177,7 +176,7 @@ body {
 .button.ghost {
   background: #3a3a3a;
   color: #e0e0e0;
-  margin-right: 6px;
+  margin-left: 6px;
 }
 .button.ghost.rec {
   background: #b13e53;

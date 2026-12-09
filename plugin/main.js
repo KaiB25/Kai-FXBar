@@ -168,8 +168,10 @@
     recording = on;
     const field = $("hotkey");
     field.classList.toggle("rec", on);
-    if (on) field.value = "bấm tổ hợp phím…";
-    else field.value = C.hotkey || "Ctrl+Space";
+    field.value = on ? "bấm tổ hợp phím…" : (C.hotkey || "Ctrl+Space");
+    const button = $("hotkey-edit");
+    button.textContent = on ? "Huỷ" : "Sửa";
+    button.classList.toggle("rec", on);
   }
 
   function startRecording() {
@@ -214,10 +216,9 @@
     select.innerHTML = KEY_CHOICES.map((k) => "<option>" + escapeHtml(k) + "</option>").join("");
     showHotkey(C.hotkey);
     $("hotkey-save").addEventListener("click", saveHotkey);
-    // Clicking the shortcut field records the next combo pressed in Premiere (read by the helper).
-    // The read-only native field loses focus right after the click, so focus/blur are not used:
-    // recording ends with the combo, Esc, or the helper's 15 s timeout.
-    $("hotkey").addEventListener("click", () => { if (!recording) startRecording(); });
+    // "Sửa" records the next combo pressed in Premiere (read by the helper) and saves it; pressing it
+    // again (now "Huỷ") or Esc cancels; the helper gives up after 15 s.
+    $("hotkey-edit").addEventListener("click", startRecording);
   }
 
   function saveHotkey() {
