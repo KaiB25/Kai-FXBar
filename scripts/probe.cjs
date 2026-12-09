@@ -12,6 +12,7 @@ if (type === "search") { request.query = arg; if (process.env.PROBE_CONTEXT) req
 if (type === "apply") request.key = arg;
 if (type === "debugTrack") request.track = Number(arg);
 if (type === "tryCreate") request.names = arg.split("|");
+if (type === "jsx") { request.fn = arg; if (process.env.PROBE_ARGS) request.args = JSON.parse(process.env.PROBE_ARGS); }
 
 function frame(text) {
   const payload = Buffer.from(text, "utf8");

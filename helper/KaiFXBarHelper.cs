@@ -138,6 +138,75 @@ namespace KaiFXBar
         }
     }
 
+    // ---------------------------------------------------------------- Which process owns a loopback connection
+    static class ProcInfo
+    {
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int af, int tableClass, uint reserved);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32 entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref PROCESSENTRY32 entry);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct PROCESSENTRY32
+        {
+            public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID; public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase; public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+        }
+
+        static int Port(uint raw) { return (int)(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF)); }
+
+        // Pid of the process whose socket has local port clientPort connected to serverPort.
+        public static uint TcpOwner(int clientPort, int serverPort)
+        {
+            int size = 0;
+            GetExtendedTcpTable(IntPtr.Zero, ref size, false, 2, 5, 0);   // AF_INET, TCP_TABLE_OWNER_PID_ALL
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (GetExtendedTcpTable(buffer, ref size, false, 2, 5, 0) != 0) return 0;
+                int count = Marshal.ReadInt32(buffer);
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr row = buffer + 4 + i * 24;
+                    int local = Port((uint)Marshal.ReadInt32(row, 8)), remote = Port((uint)Marshal.ReadInt32(row, 16));
+                    if (local == clientPort && remote == serverPort) return (uint)Marshal.ReadInt32(row, 20);
+                }
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+            return 0;
+        }
+
+        // Premiere's pid for a pid that is Premiere itself or a CEP engine / helper it started.
+        public static uint PremiereOf(uint pid)
+        {
+            var parents = new Dictionary<uint, uint>();
+            var names = new Dictionary<uint, string>();
+            IntPtr snap = CreateToolhelp32Snapshot(2, 0);
+            try
+            {
+                var entry = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
+                for (bool ok = Process32FirstW(snap, ref entry); ok; ok = Process32NextW(snap, ref entry))
+                {
+                    parents[entry.th32ProcessID] = entry.th32ParentProcessID;
+                    names[entry.th32ProcessID] = entry.szExeFile;
+                }
+            }
+            finally { CloseHandle(snap); }
+            uint current = pid;
+            for (int depth = 0; depth < 4 && current != 0; depth++)
+            {
+                string name;
+                if (names.TryGetValue(current, out name) && name.StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase)) return current;
+                uint parent;
+                if (!parents.TryGetValue(current, out parent)) break;
+                current = parent;
+            }
+            return pid;
+        }
+    }
+
     // ---------------------------------------------------------------- WebSocket server
     // Clients say who they are in their first message: {"type":"hello","role":"uxp"|"cep"}.
     // "uxp" = Kai-FXBar UXP plugin (search + apply), "cep" = Kai-FXBar Companion (ExtendScript reads).
@@ -152,7 +221,11 @@ namespace KaiFXBar
         public event Action<string, bool> ConnectionChanged;               // role, connected
         TcpListener listener;
         readonly object gate = new object();
+        // One connection per role per Premiere process ("uxp#40756"), so Premiere 2026 and 2027 can both be
+        // open; requests go to the Premiere in front (TargetPid) or else the latest one connected.
         readonly Dictionary<string, Conn> byRole = new Dictionary<string, Conn>();
+        readonly Dictionary<string, Conn> latest = new Dictionary<string, Conn>();
+        public volatile uint TargetPid;
         readonly Dictionary<int, PendingReply> pending = new Dictionary<int, PendingReply>();
         int nextRequestId = 1000000;
 
@@ -161,6 +234,8 @@ namespace KaiFXBar
             public TcpClient Client;
             public NetworkStream Stream;
             public string Role;
+            public uint Pid;   // owning Premiere process (CEP engine -> its parent)
+            public string Key { get { return Role + "#" + Pid; } }
             public readonly object WriteLock = new object();
         }
 
@@ -170,10 +245,17 @@ namespace KaiFXBar
             public Dictionary<string, object> Reply;
         }
 
-        public bool IsConnected(string role)
+        Conn Resolve(string role)
         {
-            lock (gate) return byRole.ContainsKey(role);
+            lock (gate)
+            {
+                Conn conn;
+                if (TargetPid != 0 && byRole.TryGetValue(role + "#" + TargetPid, out conn)) return conn;
+                return latest.TryGetValue(role, out conn) ? conn : null;
+            }
         }
+
+        public bool IsConnected(string role) { return Resolve(role) != null; }
 
         public void Start()
         {
@@ -202,6 +284,7 @@ namespace KaiFXBar
                 incoming.NoDelay = true;
                 conn.Stream = incoming.GetStream();
                 if (!Handshake(conn.Stream)) { incoming.Close(); return; }
+                try { conn.Pid = ProcInfo.PremiereOf(ProcInfo.TcpOwner(((IPEndPoint)incoming.Client.RemoteEndPoint).Port, port)); } catch { }
                 ReadLoop(conn);
             }
             catch { }
@@ -211,7 +294,12 @@ namespace KaiFXBar
                 lock (gate)
                 {
                     Conn current;
-                    if (conn.Role != null && byRole.TryGetValue(conn.Role, out current) && current == conn) { byRole.Remove(conn.Role); wasCurrent = true; }
+                    if (conn.Role != null && byRole.TryGetValue(conn.Key, out current) && current == conn) { byRole.Remove(conn.Key); wasCurrent = true; }
+                    if (conn.Role != null && latest.TryGetValue(conn.Role, out current) && current == conn)
+                    {
+                        latest.Remove(conn.Role);
+                        foreach (var other in byRole.Values) if (other.Role == conn.Role) { latest[conn.Role] = other; break; }
+                    }
                 }
                 try { incoming.Close(); } catch { }
                 if (wasCurrent && ConnectionChanged != null) ConnectionChanged(conn.Role, false);
@@ -224,10 +312,12 @@ namespace KaiFXBar
             lock (gate)
             {
                 conn.Role = role;
-                byRole.TryGetValue(role, out old);
-                byRole[role] = conn;   // newest client wins (Premiere restarted, plugin reloaded...)
+                byRole.TryGetValue(conn.Key, out old);
+                byRole[conn.Key] = conn;   // same Premiere reconnecting (plugin reloaded...) replaces its old link
+                latest[role] = conn;
             }
             if (old != null && old != conn) { try { old.Client.Close(); } catch { } }
+            Popup.Log("connected " + conn.Key + (old != null && old != conn ? " (replaced old link)" : ""));
             if (ConnectionChanged != null) ConnectionChanged(role, true);
         }
 
@@ -351,8 +441,8 @@ namespace KaiFXBar
 
         public bool Send(string role, object value)
         {
-            Conn conn;
-            lock (gate) { if (!byRole.TryGetValue(role, out conn)) return false; }
+            Conn conn = Resolve(role);
+            if (conn == null) return false;
             try { SendFrame(conn, 1, Encoding.UTF8.GetBytes(Json.Write(value))); return true; }
             catch { return false; }
         }

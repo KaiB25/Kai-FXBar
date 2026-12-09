@@ -355,6 +355,10 @@ namespace KaiFXBar
         void ShowPopup()
         {
             returnTo = Native.GetForegroundWindow();
+            // Talk to the Premiere in front (2026 and 2027 can both be open).
+            uint frontPid;
+            Native.GetWindowThreadProcessId(returnTo, out frontPid);
+            if (Native.ProcessNameOf(returnTo).StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase)) bridge.TargetPid = frontPid;
             var screen = Screen.FromHandle(returnTo != IntPtr.Zero ? returnTo : Handle);
             float scale = 1f;
             try { uint dpi = Glass.GetDpiForWindow(returnTo != IntPtr.Zero ? returnTo : Handle); if (dpi > 0) scale = dpi / 96f; } catch { }
