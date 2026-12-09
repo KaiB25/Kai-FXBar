@@ -66,6 +66,15 @@ namespace KaiFXBar
             return "accent";
         }
 
+        // Pixel-art skin: plain opaque window, dark title colours, no DWM rounding or backdrop.
+        public static string ApplyPixel(IntPtr hwnd)
+        {
+            int on = 1, square = 1;
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref on, 4);
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref square, 4);
+            return "pixel";
+        }
+
         public static GraphicsPath Round(RectangleF r, float radius)
         {
             var path = new GraphicsPath();
@@ -160,24 +169,27 @@ namespace KaiFXBar
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            glassMode = Glass.Apply(Handle, glassMode);
+            glassMode = Glass.ApplyPixel(Handle);
         }
 
         const float Radius = 16f;
-        const int Columns = 3;
+        const int Columns = 2;
 
         void ApplyScale(float scale)
         {
             s = scale;
             Size = new Size((int)(546 * s), (int)(392 * s));
-            using (var path = Glass.Round(new RectangleF(0, 0, Width, Height), Radius * s)) Region = new Region(path);
-            string family = FontExists("Segoe UI Variable Display") ? "Segoe UI Variable Display" : "Segoe UI";
-            string text = FontExists("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
-            fontQuery = new Font(family, 14f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontChip = new Font(text, 11f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            int u0 = Math.Max(2, (int)Math.Round(2 * s));
+            var region = new Region(new Rectangle(u0, 0, Width - 2 * u0, Height));
+            region.Union(new Rectangle(0, u0, Width, Height - 2 * u0));
+            Region = region;
+            string family = FontExists("Cascadia Mono") ? "Cascadia Mono" : "Consolas";
+            string text = family;
+            fontQuery = new Font(family, 14f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontChip = new Font(text, 11f * s, FontStyle.Bold, GraphicsUnit.Pixel);
             fontSection = new Font(family, 10f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontTile = new Font(text, 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontSub = new Font(text, 9f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontTile = new Font(text, 12f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontSub = new Font(text, 10f * s, FontStyle.Regular, GraphicsUnit.Pixel);
             fontStatus = new Font(text, 10.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
@@ -203,7 +215,7 @@ namespace KaiFXBar
         {
             var content = ContentRect();
             int columns = Columns;
-            float gap = 5 * s, tileH = 34 * s, headerH = 20 * s;
+            float gap = 4 * s, tileH = 38 * s, headerH = 22 * s;
             float tileW = (content.Width - 7 * s - gap * (columns - 1)) / columns;
             sections.Clear();
             float y = 0;
@@ -576,7 +588,23 @@ namespace KaiFXBar
             Invalidate();
         }
 
-        // ------------------------------------------------------------ painting
+        // ------------------------------------------------------------ painting (pixel art)
+        // Sweetie-16 palette, 2 px "pixel" unit, stepped corners, bevelled buttons, a 5x7 bitmap font for
+        // headings and crisp (non anti-aliased) monospace text for names.
+        static readonly Color PxBg = ColorTranslator.FromHtml("#1a1c2c");
+        static readonly Color PxPanel = ColorTranslator.FromHtml("#29366f");
+        static readonly Color PxTile = ColorTranslator.FromHtml("#333c57");
+        static readonly Color PxTileHover = ColorTranslator.FromHtml("#3e4a6b");
+        static readonly Color PxEdge = ColorTranslator.FromHtml("#566c86");
+        static readonly Color PxLight = ColorTranslator.FromHtml("#94b0c2");
+        static readonly Color PxText = ColorTranslator.FromHtml("#f4f4f4");
+        static readonly Color PxSelect = ColorTranslator.FromHtml("#3b5dc9");
+        static readonly Color PxYellow = ColorTranslator.FromHtml("#ffcd75");
+        static readonly Color PxRed = ColorTranslator.FromHtml("#b13e53");
+        static readonly Color PxInk = ColorTranslator.FromHtml("#0d0e17");
+
+        int U { get { return Math.Max(2, (int)Math.Round(2 * s)); } }   // one "pixel" of the art
+
         protected override void OnPaintBackground(PaintEventArgs e) { }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -588,13 +616,11 @@ namespace KaiFXBar
             }
             using (var g = Graphics.FromImage(buffer))
             {
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.Clear(Color.Transparent);
-                g.CompositingMode = CompositingMode.SourceOver;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                PaintGlass(g);
+                g.SmoothingMode = SmoothingMode.None;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.TextRenderingHint = TextRenderingHint.SingleBitPerPixelGridFit;
+                PaintFrame(g);
                 PaintSearch(g);
                 PaintChips(g);
                 PaintContent(g);
@@ -604,157 +630,128 @@ namespace KaiFXBar
             e.Graphics.DrawImageUnscaled(buffer, 0, 0);
         }
 
-        void PaintGlass(Graphics g)
+        void Fill(Graphics g, Color c, float x, float y, float w, float h)
         {
-            var all = new RectangleF(0, 0, Width, Height);
-            // Tint so text stays legible over any background.
-            using (var tint = new LinearGradientBrush(all, Color.FromArgb(92, 34, 36, 46), Color.FromArgb(128, 12, 13, 18), 90f))
-                g.FillRectangle(tint, all);
-            // Specular light from the top edge.
-            var sheen = new RectangleF(0, 0, Width, 100 * s);
-            using (var light = new LinearGradientBrush(sheen, Color.FromArgb(42, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-                g.FillRectangle(light, sheen);
-            // Soft refraction glow in the lower corner (liquid look).
-            using (var glowPath = new GraphicsPath())
-            {
-                var glow = new RectangleF(Width * 0.55f, Height * 0.62f, Width * 0.7f, Height * 0.7f);
-                glowPath.AddEllipse(glow);
-                using (var brush = new PathGradientBrush(glowPath) { CenterColor = Color.FromArgb(26, 120, 170, 255), SurroundColors = new[] { Color.FromArgb(0, 120, 170, 255) } })
-                    g.FillEllipse(brush, glow);
-            }
-            // Rim: bright on top, fading down.
-            var rim = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
-            using (var path = Glass.Round(rim, Radius * s - 0.5f))
-            using (var brush = new LinearGradientBrush(all, Color.FromArgb(150, 255, 255, 255), Color.FromArgb(28, 255, 255, 255), 90f))
-            using (var pen = new Pen(brush, 1.2f * s))
-                g.DrawPath(pen, path);
-            // Inner rim, offset 1px, for the double-edge glass highlight.
-            using (var path = Glass.Round(new RectangleF(1.8f * s, 1.8f * s, Width - 3.6f * s, Height - 3.6f * s), Radius * s - 1.8f * s))
-            using (var brush = new LinearGradientBrush(all, Color.FromArgb(40, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
-            using (var pen = new Pen(brush, 1f))
-                g.DrawPath(pen, path);
+            using (var b = new SolidBrush(c)) g.FillRectangle(b, (int)x, (int)y, (int)Math.Ceiling(w), (int)Math.Ceiling(h));
         }
 
-        void GlassCapsule(Graphics g, RectangleF r, float radius, int fillAlpha, int rimTop, int rimBottom)
+        // A box with stepped (cut) corners, optional 1-unit border and bevel.
+        void PixelBox(Graphics g, RectangleF r, Color fill, Color border, Color light, Color dark)
         {
-            using (var path = Glass.Round(r, radius))
-            {
-                using (var fill = new LinearGradientBrush(r, Color.FromArgb(fillAlpha + 8, 255, 255, 255), Color.FromArgb(Math.Max(0, fillAlpha - 6), 255, 255, 255), 90f))
-                    g.FillPath(fill, path);
-                var rimRect = new RectangleF(r.X, r.Y - 1, r.Width, r.Height + 2);
-                using (var brush = new LinearGradientBrush(rimRect, Color.FromArgb(rimTop, 255, 255, 255), Color.FromArgb(rimBottom, 255, 255, 255), 90f))
-                using (var pen = new Pen(brush, 1f))
-                    g.DrawPath(pen, path);
-            }
+            int u = U;
+            int x = (int)r.X, y = (int)r.Y, w = (int)r.Width, h = (int)r.Height;
+            // border = the box itself, fill inset by one unit, corners cut by one unit
+            Fill(g, border, x + u, y, w - 2 * u, h);
+            Fill(g, border, x, y + u, w, h - 2 * u);
+            Fill(g, fill, x + u, y + u, w - 2 * u, h - 2 * u);
+            if (light != Color.Empty) { Fill(g, light, x + u, y + u, w - 2 * u, u); Fill(g, light, x + u, y + u, u, h - 2 * u); }
+            if (dark != Color.Empty) { Fill(g, dark, x + u, y + h - 2 * u, w - 2 * u, u); Fill(g, dark, x + w - 2 * u, y + u, u, h - 2 * u); }
+        }
+
+        void PaintFrame(Graphics g)
+        {
+            int u = U;
+            Fill(g, PxInk, 0, 0, Width, Height);
+            // outer frame: ink outline, edge colour, panel
+            PixelBox(g, new RectangleF(0, 0, Width, Height), PxBg, PxEdge, Color.Empty, Color.Empty);
+            Fill(g, PxLight, 2 * u, u, Width - 4 * u, u);                       // top highlight line
+            Fill(g, PxPanel, u, Height - 2 * u, Width - 2 * u, u);              // bottom shade
         }
 
         void PaintSearch(Graphics g)
         {
             var r = SearchRect();
-            GlassCapsule(g, r, r.Height / 2, 22, 90, 18);
-            // magnifier
-            float cx = r.X + 17 * s, cy = r.Y + r.Height / 2;
-            using (var pen = new Pen(Color.FromArgb(200, 255, 255, 255), 1.8f * s))
-            {
-                g.DrawEllipse(pen, cx - 6 * s, cy - 6 * s, 9.5f * s, 9.5f * s);
-                g.DrawLine(pen, cx + 2.5f * s, cy + 2.5f * s, cx + 6.5f * s, cy + 6.5f * s);
-            }
-            float textX = r.X + 32 * s;
+            int u = U;
+            PixelBox(g, r, PxInk, PxEdge, Color.Empty, Color.Empty);
+            Fill(g, PxPanel, r.X + u, r.Y + u, r.Width - 2 * u, u);             // inset shadow
+            // ">" prompt in the pixel font
+            float cy = r.Y + r.Height / 2;
+            PixelText(g, ">", r.X + 4 * u, cy - 3.5f * u, u, PxYellow);
+            float textX = r.X + 9 * u;
             var format = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
-            var textRect = new RectangleF(textX, r.Y, r.Width - 32 * s - 70 * s, r.Height);
             if (query.Length == 0)
             {
-                using (var brush = new SolidBrush(Color.FromArgb(105, 255, 255, 255)))
-                    g.DrawString("Tìm transition, preset, effect…", fontQuery, brush, textRect, format);
+                using (var brush = new SolidBrush(PxLight))
+                    g.DrawString("tìm transition, preset, effect…", fontQuery, brush, new RectangleF(textX + 3 * u, r.Y, r.Width - 30 * u, r.Height), format);
             }
-            else
+            float caretX = textX;
+            if (query.Length > 0)
             {
                 SizeF size = g.MeasureString(query, fontQuery, PointF.Empty, StringFormat.GenericTypographic);
-                if (selectAll)
-                    using (var sel = new SolidBrush(Color.FromArgb(110, Accent)))
-                        g.FillRectangle(sel, textX - 1, cy - 9 * s, size.Width + 2, 18 * s);
-                using (var brush = new SolidBrush(Color.FromArgb(245, 255, 255, 255)))
+                if (selectAll) Fill(g, PxSelect, textX, cy - 6 * u, size.Width + u, 12 * u);
+                using (var brush = new SolidBrush(PxText))
                     g.DrawString(query, fontQuery, brush, new PointF(textX, cy - fontQuery.Height / 2f), StringFormat.GenericTypographic);
-                if (caretOn && !selectAll)
-                    using (var caret = new SolidBrush(Accent))
-                        g.FillRectangle(caret, textX + size.Width + 1.5f * s, cy - 8 * s, 1.6f * s, 16 * s);
+                caretX = textX + size.Width + u;
             }
-            if (query.Length == 0 && caretOn)
-                using (var caret = new SolidBrush(Accent))
-                    g.FillRectangle(caret, textX - 3 * s, cy - 8 * s, 1.6f * s, 16 * s);
-            // result count on the right
-            string count = rows.Count > 0 ? rows.Count + " mục" : "";
-            using (var brush = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
+            if (caretOn && !selectAll) Fill(g, PxYellow, caretX, cy - 5 * u, 3 * u, 10 * u);   // block caret
+            string count = rows.Count > 0 ? rows.Count.ToString() : "";
+            if (count.Length > 0)
             {
-                var right = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-                g.DrawString(count, fontChip, brush, new RectangleF(r.Right - 80 * s, r.Y, 68 * s, r.Height), right);
+                float w = PixelTextWidth(count, u);
+                PixelText(g, count, r.Right - w - 5 * u, cy - 3.5f * u, u, PxLight);
             }
         }
 
         void PaintChips(Graphics g)
         {
             chipRects.Clear();
+            int u = U;
             float x = Pad, top = ChipsTop, h = ChipH;
+            var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             for (int i = 0; i < FilterNames.Length; i++)
             {
                 SizeF size = g.MeasureString(FilterNames[i], fontChip);
-                var r = new RectangleF(x, top, size.Width + 14 * s, h);
+                var r = new RectangleF(x, top, (int)(size.Width + 8 * u), h);
                 chipRects.Add(r);
                 bool on = i == filter;
-                if (on) GlassCapsule(g, r, h / 2, 46, 120, 30);
-                else GlassCapsule(g, r, h / 2, 8, 40, 8);
-                using (var brush = new SolidBrush(Color.FromArgb(on ? 250 : 165, 255, 255, 255)))
-                {
-                    var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                if (on) PixelBox(g, r, PxYellow, PxInk, ColorTranslator.FromHtml("#fff1c2"), ColorTranslator.FromHtml("#c99a4a"));
+                else PixelBox(g, r, PxTile, PxInk, PxEdge, PxBg);
+                using (var brush = new SolidBrush(on ? PxInk : PxText))
                     g.DrawString(FilterNames[i], fontChip, brush, r, center);
-                }
-                x = r.Right + 4 * s;
+                x = r.Right + 2 * u;
             }
-            string label = showHidden ? "⊘ Hiện ẩn" : "⊘";
+            string label = showHidden ? "ẩn ✓" : "ẩn";
             SizeF hs = g.MeasureString(label, fontChip);
-            hiddenChip = new RectangleF(Width - Pad - hs.Width - 14 * s, top, hs.Width + 14 * s, h);
-            if (showHidden) GlassCapsule(g, hiddenChip, h / 2, 40, 110, 30);
-            using (var brush = new SolidBrush(Color.FromArgb(showHidden ? 240 : 110, 255, 255, 255)))
-            {
-                var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            hiddenChip = new RectangleF(Width - Pad - (int)(hs.Width + 8 * u), top, (int)(hs.Width + 8 * u), h);
+            if (showHidden) PixelBox(g, hiddenChip, PxRed, PxInk, Color.Empty, Color.Empty);
+            using (var brush = new SolidBrush(showHidden ? PxText : PxLight))
                 g.DrawString(label, fontChip, brush, hiddenChip, center);
-            }
         }
 
         static Color KindColor(string kind)
         {
-            if (kind == "vtr") return Color.FromArgb(255, 196, 82);
-            if (kind == "afx") return Color.FromArgb(110, 222, 150);
-            if (kind == "preset") return Color.FromArgb(200, 150, 255);
-            return Color.FromArgb(120, 178, 255);
+            if (kind == "vtr") return ColorTranslator.FromHtml("#ef7d57");
+            if (kind == "afx") return ColorTranslator.FromHtml("#a7f070");
+            if (kind == "preset") return ColorTranslator.FromHtml("#ff77a8");
+            return ColorTranslator.FromHtml("#41a6f6");
         }
 
         void PaintContent(Graphics g)
         {
             var view = ContentRect();
+            int u = U;
             var state = g.Save();
             g.SetClip(view);
             g.TranslateTransform(view.X, view.Y - scroll);
-            var center = new StringFormat { LineAlignment = StringAlignment.Center };
             if (rows.Count == 0)
             {
                 string message = query.Trim().Length > 0 ? "Không tìm thấy mục nào." : "Đang tải danh sách…";
-                using (var brush = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
+                using (var brush = new SolidBrush(PxLight))
                     g.DrawString(message, fontTile, brush, new RectangleF(0, scroll, view.Width, view.Height),
                         new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center });
             }
             foreach (var section in sections)
             {
                 if (section.Y + 20 * s < scroll || section.Y > scroll + view.Height) continue;
-                var r = new RectangleF(2 * s, section.Y, view.Width - 10 * s, 19 * s);
-                string title = section.Title.ToUpperInvariant();
-                using (var brush = new SolidBrush(Color.FromArgb(190, 255, 255, 255)))
-                    g.DrawString(title, fontSection, brush, r, center);
-                SizeF ts = g.MeasureString(title, fontSection);
-                using (var brush = new SolidBrush(Color.FromArgb(95, 255, 255, 255)))
-                    g.DrawString(section.Count.ToString(), fontSub, brush, new RectangleF(r.X + ts.Width + 4 * s, r.Y, 60 * s, r.Height), center);
-                using (var pen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f))
-                    g.DrawLine(pen, r.X + ts.Width + 26 * s, r.Y + r.Height / 2, r.Right, r.Y + r.Height / 2);
+                float y = section.Y + 5 * s;
+                string title = Ascii(section.Title.ToUpperInvariant());
+                Fill(g, KindColorForSection(section.Title), 0, y, u * 2, 7 * u);
+                PixelText(g, title, 4 * u, y, u, PxYellow);
+                float tw = PixelTextWidth(title, u);
+                string count = section.Count.ToString();
+                PixelText(g, count, 4 * u + tw + 4 * u, y, u, PxEdge);
+                float lineX = 4 * u + tw + 4 * u + PixelTextWidth(count, u) + 4 * u;
+                for (float lx = lineX; lx < view.Width - 6 * u; lx += 2 * u) Fill(g, PxPanel, lx, y + 3 * u, u, u);   // dotted rule
             }
             for (int i = 0; i < rows.Count; i++)
             {
@@ -762,71 +759,146 @@ namespace KaiFXBar
                 var r = row.Rect;
                 if (r.Bottom < scroll || r.Top > scroll + view.Height) continue;
                 bool isSelected = i == selected, isHover = i == hover;
-                using (var path = Glass.Round(r, 10 * s))
-                {
-                    if (isSelected)
-                    {
-                        using (var glow = new SolidBrush(Color.FromArgb(70, Accent))) g.FillPath(glow, path);
-                        using (var fill = new LinearGradientBrush(r, Color.FromArgb(70, 255, 255, 255), Color.FromArgb(14, 255, 255, 255), 90f)) g.FillPath(fill, path);
-                        using (var pen = new Pen(Color.FromArgb(220, 120, 180, 255), 1.4f * s)) g.DrawPath(pen, path);
-                    }
-                    else
-                    {
-                        int a = isHover ? 30 : 15;
-                        using (var fill = new LinearGradientBrush(r, Color.FromArgb(a + 8, 255, 255, 255), Color.FromArgb(Math.Max(2, a - 8), 255, 255, 255), 90f)) g.FillPath(fill, path);
-                        using (var brush = new LinearGradientBrush(new RectangleF(r.X, r.Y - 1, r.Width, r.Height + 2), Color.FromArgb(isHover ? 90 : 58, 255, 255, 255), Color.FromArgb(10, 255, 255, 255), 90f))
-                        using (var pen = new Pen(brush, 1f)) g.DrawPath(pen, path);
-                    }
-                }
-                // kind dot
-                using (var dot = new SolidBrush(KindColor(row.Kind)))
-                    g.FillEllipse(dot, r.X + 8 * s, r.Y + r.Height / 2 - 3 * s, 6 * s, 6 * s);
-                int alpha = row.Hidden ? 110 : 240;
-                float textX = r.X + 19 * s, textW = r.Width - 19 * s - (row.Favorite ? 16 * s : 6 * s);
-                var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
-                if (string.IsNullOrEmpty(row.Sub))
-                {
-                    using (var brush = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 1 * s, textW, r.Height - 2 * s), fmt);
-                }
-                else
-                {
-                    var one = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
-                    using (var brush = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 3 * s, textW, 15 * s), one);
-                    using (var brush = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
-                        g.DrawString(row.Sub, fontSub, brush, new RectangleF(textX, r.Y + 18 * s, textW, 13 * s), one);
-                }
-                if (row.Favorite)
-                    using (var star = new SolidBrush(Color.FromArgb(255, 214, 90)))
-                        g.DrawString("★", fontSub, star, new PointF(r.Right - 14 * s, r.Y + 3 * s));
+                if (isSelected) PixelBox(g, r, PxSelect, PxYellow, ColorTranslator.FromHtml("#5b7fe6"), ColorTranslator.FromHtml("#29366f"));
+                else PixelBox(g, r, isHover ? PxTileHover : PxTile, PxInk, PxEdge, PxBg);
+                // kind block
+                Fill(g, KindColor(row.Kind), r.X + 4 * u, r.Y + 4 * u, 3 * u, 3 * u);
+                float textX = r.X + 10 * u, textW = r.Width - 10 * u - (row.Favorite ? 9 * u : 4 * u);
+                var one = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
+                Color nameColor = row.Hidden ? PxEdge : PxText;
+                using (var brush = new SolidBrush(nameColor))
+                    g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 2.5f * u, textW, fontTile.Height + 2), one);
+                string sub = string.IsNullOrEmpty(row.Sub) ? KindLabel(row.Kind) : row.Sub;
+                using (var brush = new SolidBrush(isSelected ? ColorTranslator.FromHtml("#c4d3ff") : PxLight))
+                    g.DrawString(sub, fontSub, brush, new RectangleF(textX, r.Y + 2.5f * u + fontTile.Height, textW, fontSub.Height + 2), one);
+                if (row.Favorite) PixelStar(g, r.Right - 8 * u, r.Y + 3 * u, u);
             }
             g.Restore(state);
-            // scroll indicator
             if (contentHeight > view.Height)
             {
-                float h = Math.Max(24 * s, view.Height * view.Height / contentHeight);
+                float h = Math.Max(12 * u, view.Height * view.Height / contentHeight);
                 float y = view.Y + (view.Height - h) * (scroll / (contentHeight - view.Height));
-                using (var path = Glass.Round(new RectangleF(view.Right - 3.5f * s, y, 3 * s, h), 1.5f * s))
-                using (var brush = new SolidBrush(Color.FromArgb(70, 255, 255, 255)))
-                    g.FillPath(brush, path);
+                Fill(g, PxPanel, view.Right - 2 * u, view.Y, 2 * u, view.Height);
+                Fill(g, PxLight, view.Right - 2 * u, y, 2 * u, h);
             }
+        }
+
+        static string KindLabel(string kind)
+        {
+            if (kind == "vtr") return "Transition";
+            if (kind == "afx") return "Audio effect";
+            if (kind == "preset") return "Preset";
+            return "Video effect";
+        }
+
+        static Color KindColorForSection(string title)
+        {
+            if (title.StartsWith("Transition")) return KindColor("vtr");
+            if (title.StartsWith("Preset")) return KindColor("preset");
+            if (title.StartsWith("Audio")) return KindColor("afx");
+            if (title.StartsWith("Video")) return KindColor("vfx");
+            return PxYellow;
         }
 
         void PaintStatus(Graphics g)
         {
             var r = StatusRect();
-            using (var pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f))
-                g.DrawLine(pen, r.X, r.Y - 2 * s, r.Right, r.Y - 2 * s);
+            int u = U;
+            for (float lx = r.X; lx < r.Right; lx += 2 * u) Fill(g, PxPanel, lx, r.Y - u, u, u);
             var left = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
             string hints = "↵ áp · Tab nhóm · Alt+F ★ · Esc";
-            SizeF hs = g.MeasureString(hints, fontStatus);
-            using (var brush = new SolidBrush(Color.FromArgb(95, 255, 255, 255)))
-                g.DrawString(hints, fontStatus, brush, new RectangleF(r.Right - hs.Width, r.Y, hs.Width, r.Height), left);
+            float hw = g.MeasureString(hints, fontSub).Width;
+            using (var brush = new SolidBrush(PxEdge))
+                g.DrawString(hints, fontSub, brush, new RectangleF(r.Right - hw, r.Y, hw + 2, r.Height), left);
             string text = status;
             if (text.Length == 0 && selected >= 0 && selected < rows.Count) text = rows[selected].Section + "  ›  " + rows[selected].Name;
-            using (var brush = new SolidBrush(status.Length == 0 ? Color.FromArgb(150, 255, 255, 255) : statusColor))
-                g.DrawString(text, fontStatus, brush, new RectangleF(r.X, r.Y, r.Width - hs.Width - 10 * s, r.Height), left);
+            using (var brush = new SolidBrush(status.Length == 0 ? PxLight : (statusColor == ErrorColor ? ColorTranslator.FromHtml("#ff6b6b") : statusColor == OkColor ? ColorTranslator.FromHtml("#a7f070") : PxLight)))
+                g.DrawString(text, fontStatus, brush, new RectangleF(r.X, r.Y, r.Width - hw - 8 * u, r.Height), left);
+        }
+
+        void PixelStar(Graphics g, float x, float y, int u)
+        {
+            string[] star = { "00100", "00100", "11111", "01110", "01010" };
+            for (int row = 0; row < star.Length; row++)
+                for (int col = 0; col < 5; col++)
+                    if (star[row][col] == '1') Fill(g, PxYellow, x + col * u, y + row * u, u, u);
+        }
+
+        // ---- 5x7 bitmap font (caps, digits, a few signs) ----
+        static readonly Dictionary<char, string[]> Glyphs = BuildGlyphs();
+
+        static Dictionary<char, string[]> BuildGlyphs()
+        {
+            var d = new Dictionary<char, string[]>();
+            string data =
+                "A:01110,10001,10001,11111,10001,10001,10001|B:11110,10001,10001,11110,10001,10001,11110|" +
+                "C:01110,10001,10000,10000,10000,10001,01110|D:11110,10001,10001,10001,10001,10001,11110|" +
+                "E:11111,10000,10000,11110,10000,10000,11111|F:11111,10000,10000,11110,10000,10000,10000|" +
+                "G:01110,10001,10000,10111,10001,10001,01111|H:10001,10001,10001,11111,10001,10001,10001|" +
+                "I:01110,00100,00100,00100,00100,00100,01110|J:00111,00010,00010,00010,00010,10010,01100|" +
+                "K:10001,10010,10100,11000,10100,10010,10001|L:10000,10000,10000,10000,10000,10000,11111|" +
+                "M:10001,11011,10101,10101,10001,10001,10001|N:10001,10001,11001,10101,10011,10001,10001|" +
+                "O:01110,10001,10001,10001,10001,10001,01110|P:11110,10001,10001,11110,10000,10000,10000|" +
+                "Q:01110,10001,10001,10001,10101,10010,01101|R:11110,10001,10001,11110,10100,10010,10001|" +
+                "S:01111,10000,10000,01110,00001,00001,11110|T:11111,00100,00100,00100,00100,00100,00100|" +
+                "U:10001,10001,10001,10001,10001,10001,01110|V:10001,10001,10001,10001,10001,01010,00100|" +
+                "W:10001,10001,10001,10101,10101,10101,01010|X:10001,10001,01010,00100,01010,10001,10001|" +
+                "Y:10001,10001,01010,00100,00100,00100,00100|Z:11111,00001,00010,00100,01000,10000,11111|" +
+                "0:01110,10001,10011,10101,11001,10001,01110|1:00100,01100,00100,00100,00100,00100,01110|" +
+                "2:01110,10001,00001,00010,00100,01000,11111|3:11110,00001,00001,01110,00001,00001,11110|" +
+                "4:00010,00110,01010,10010,11111,00010,00010|5:11111,10000,11110,00001,00001,10001,01110|" +
+                "6:00110,01000,10000,11110,10001,10001,01110|7:11111,00001,00010,00100,01000,01000,01000|" +
+                "8:01110,10001,10001,01110,10001,10001,01110|9:01110,10001,10001,01111,00001,00010,01100|" +
+                "&:01100,10010,10100,01000,10101,10010,01101|/:00001,00010,00010,00100,01000,01000,10000|" +
+                "-:00000,00000,00000,11111,00000,00000,00000|.:00000,00000,00000,00000,00000,01100,01100|" +
+                "(:00010,00100,01000,01000,01000,00100,00010|):01000,00100,00010,00010,00010,00100,01000|" +
+                "+:00000,00100,00100,11111,00100,00100,00000|::00000,01100,01100,00000,01100,01100,00000|" +
+                ">:01000,00100,00010,00001,00010,00100,01000|*:00000,10101,01110,11111,01110,10101,00000|" +
+                "·:00000,00000,00000,01100,01100,00000,00000|_:00000,00000,00000,00000,00000,00000,11111";
+            foreach (var entry in data.Split('|'))
+            {
+                char c = entry[0];
+                d[c] = entry.Substring(2).Split(',');
+            }
+            return d;
+        }
+
+        // Strip accents for the bitmap font (it only has ASCII caps).
+        static string Ascii(string text)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char ch in text.Normalize(System.Text.NormalizationForm.FormD))
+            {
+                var cat = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch);
+                if (cat == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+                char c = char.ToUpperInvariant(ch == 'đ' || ch == 'Đ' ? 'D' : ch);
+                if (c == '★') c = '*';
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        float PixelTextWidth(string text, int u)
+        {
+            return text.Length * 6 * u - u;
+        }
+
+        void PixelText(Graphics g, string text, float x, float y, int u, Color color)
+        {
+            using (var brush = new SolidBrush(color))
+            {
+                float cx = x;
+                foreach (char raw in text)
+                {
+                    char c = char.ToUpperInvariant(raw);
+                    string[] glyph;
+                    if (Glyphs.TryGetValue(c, out glyph))
+                        for (int row = 0; row < 7; row++)
+                            for (int col = 0; col < 5; col++)
+                                if (glyph[row][col] == '1') g.FillRectangle(brush, (int)(cx + col * u), (int)(y + row * u), u, u);
+                    cx += 6 * u;
+                }
+            }
         }
 
         // ------------------------------------------------------------ preview (dev): fake data, screenshot

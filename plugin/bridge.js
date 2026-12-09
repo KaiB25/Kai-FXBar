@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.5.0";
+  const VERSION = "0.6.0";
   
   let socket = null;
   let open = false;

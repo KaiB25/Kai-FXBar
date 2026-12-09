@@ -379,9 +379,28 @@
             let start = null;
             try { const k = await param.getStartValue(); start = k && k.value ? k.value.value : null; } catch (_) {}
             const isColor = start && typeof start === "object" && ("red" in start || "r" in start);
-            if (!varying && !isColor) continue;
+            if (!varying && !isColor && !/Drop Shadow/.test(match)) continue;
             const entry = { comp: match, index: i, name: param.displayName, varying };
             try { entry.start = JSON.parse(JSON.stringify(start)); if (start && typeof start === "object") entry.startKeys = Object.keys(start).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(start))); } catch (_) {}
+            try {
+              const k = await param.getStartValue();
+              const v = k && k.value;
+              const inner = v && v.value;
+              const describe = (o) => o && typeof o === "object" ? { type: typeof o, ctor: o.constructor && o.constructor.name, red: o.red, green: o.green, blue: o.blue, alpha: o.alpha, r: o.r, keys: Object.getOwnPropertyNames(Object.getPrototypeOf(o) || {}).slice(0, 20) } : o;
+              entry.rawValue = { value: describe(v), inner: describe(inner) };
+              try {
+                const at = await param.getValueAtTime(ppro.TickTime.createWithTicks(String(info.inPoint || 0)));
+                entry.valueAt = describe(at);
+                if (at && typeof at === "object") entry.valueAtJson = JSON.stringify(at);
+              } catch (e) { entry.valueAtErr = String(e); }
+              try {
+                const kp = param.getKeyframePtr(ppro.TickTime.createWithTicks(String(info.inPoint || 0)));
+                const kv = kp && kp.value;
+                entry.ptr = { value: describe(kv), inner: describe(kv && kv.value), json: (() => { try { return JSON.stringify(kv && kv.value); } catch (_) { return "x"; } })() };
+                const c = kv && kv.value;
+                if (c && typeof c === "object") entry.ptrColor = [c.red, c.green, c.blue, c.alpha];
+              } catch (e) { entry.ptrErr = String(e); }
+            } catch (e) { entry.rawErr = String(e); }
             try { entry.keys = (param.getKeyframeListAsTickTimes() || []).slice(0, 4).map(ticksOf); } catch (e) { entry.keysErr = String(e); }
             info.params.push(entry);
           }
@@ -451,17 +470,25 @@
           const local = [];
           if (wasVarying) local.push(param.createSetTimeVaryingAction(false));   // replace existing keys
           local.push(param.createSetTimeVaryingAction(true));
+          const keyTimes = [];
           for (const key of presetParam.keyframes) {
             const parsed = P.parseValue(key.v);
             const keyframe = param.createKeyframe(presetValue(parsed));
             const ticks = Math.round(job.inPoint + P.keyframeOffset(job.effect, key.t, job.duration));
             const time = ppro.TickTime.createWithTicks(String(ticks));
+            keyTimes.push(ticks);
             keyframe.position = time;
             local.push(param.createAddKeyframeAction(keyframe));
             const mode = interpolationFor(key.interp);
             if (mode != null && (parsed.kind === "number" || parsed.kind === "point") && typeof param.createSetInterpolationAtKeyframeAction === "function") {
               local.push(param.createSetInterpolationAtKeyframeAction(time, mode, false));
             }
+          }
+          // Turning animation on makes Premiere drop a key at time 0: clear [0, first preset key).
+          const first = Math.min.apply(null, keyTimes);
+          if (first > 1 && typeof param.createRemoveKeyframeRangeAction === "function") {
+            try { local.push(param.createRemoveKeyframeRangeAction(ppro.TickTime.createWithTicks("0"), ppro.TickTime.createWithTicks(String(first - 1)), false)); }
+            catch (error) { report.errors.push("range: " + String(error && error.message || error)); }
           }
           actions.push(...local);
           report.keys += presetParam.keyframes.length;
@@ -495,6 +522,7 @@
     const missing = new Set();
     for (const item of targets) {
       const chain = await item.getComponentChain();
+      const chainCount = chain.getComponentCount();
       const inPoint = ticksOf(await item.getInPoint());
       const duration = ticksOf(await item.getEndTime()) - ticksOf(await item.getStartTime());
       const intrinsic = new Map();
@@ -507,24 +535,35 @@
         if (effect.mediaType === P.AUDIO) continue;
         if (P.INTRINSIC[effect.matchName]) {
           const component = intrinsic.get(effect.matchName);
-          if (component) jobs.push({ chain, component, appended: false, effect, inPoint, duration });
+          if (component) jobs.push({ item, chain, component, appended: false, effect, inPoint, duration });
           else missing.add(effect.displayName || effect.matchName);
           continue;
         }
         if (!available.has(effect.matchName)) { missing.add(effect.displayName || effect.matchName); continue; }
         const component = await ppro.VideoFilterFactory.createComponent(effect.matchName);
         if (!component) { missing.add(effect.displayName || effect.matchName); continue; }
-        jobs.push({ chain, component, appended: true, effect, inPoint, duration });
+        jobs.push({ item, chain, chainCount, component, appended: true, effect, inPoint, duration });
       }
     }
     if (!jobs.length) throw new UserError("Preset không có effect nào áp được" + (missing.size ? " (thiếu: " + [...missing].join(", ") + ")." : "."));
     const report = { set: 0, keys: 0, skipped: 0, errors: [] };
-    commit(project, "Kai-FXBar: " + entry.name, () => {
-      const actions = [];
-      for (const job of jobs) {
-        if (job.appended) actions.push(job.chain.createAppendComponentAction(job.component));
-        actions.push(...paramActions(job, report));
+    // Step 1: append the new effects. A factory component has no parameter access until it sits in a
+    // component chain, so step 2 picks the appended components back up from each clip's chain.
+    const appended = jobs.filter((job) => job.appended);
+    if (appended.length) {
+      commit(project, "Kai-FXBar: " + entry.name, () => appended.map((job) => job.chain.createAppendComponentAction(job.component)));
+      const perItem = new Map();
+      for (const job of appended) {
+        if (!perItem.has(job.item)) perItem.set(job.item, { chain: await job.item.getComponentChain(), next: job.chainCount });
+        const slot = perItem.get(job.item);
+        job.component = slot.chain.getComponentAtIndex(slot.next++);
+        job.chain = slot.chain;
       }
+    }
+    // Step 2: values and keyframes.
+    commit(project, "Kai-FXBar: " + entry.name + " (thông số)", () => {
+      const actions = [];
+      for (const job of jobs) actions.push(...paramActions(job, report));
       return actions;
     });
     log("preset", entry.name, "clips", targets.length, "effects", jobs.length, report, "missing", [...missing]);

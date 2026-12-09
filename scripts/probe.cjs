@@ -52,7 +52,11 @@ const server = net.createServer((socket) => {
       if (!fin) continue;
       const msg = JSON.parse(Buffer.concat(message).toString("utf8"));
       message = [];
-      if (msg.type === "hello") { if ((msg.role || "uxp") === targetRole) socket.write(frame(JSON.stringify(request))); continue; }
+      if (msg.type === "hello") { if ((msg.role || "uxp") === targetRole) {
+        if (process.env.PROBE_PRESETS) socket.write(frame(JSON.stringify({ type: "config", presetsPath: process.env.PROBE_PRESETS })));
+        setTimeout(() => socket.write(frame(JSON.stringify(request))), process.env.PROBE_PRESETS ? 1500 : 0);
+      }
+      continue; }
       if (msg.id === 1) {
         console.log(JSON.stringify(msg, null, 2));
         socket.destroy();
