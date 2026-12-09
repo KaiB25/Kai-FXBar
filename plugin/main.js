@@ -215,11 +215,9 @@
     showHotkey(C.hotkey);
     $("hotkey-save").addEventListener("click", saveHotkey);
     // Clicking the shortcut field records the next combo pressed in Premiere (read by the helper).
-    $("hotkey").addEventListener("focus", () => { if (!recording) startRecording(); });
+    // The read-only native field loses focus right after the click, so focus/blur are not used:
+    // recording ends with the combo, Esc, or the helper's 15 s timeout.
     $("hotkey").addEventListener("click", () => { if (!recording) startRecording(); });
-    $("hotkey").addEventListener("blur", () => {
-      if (recording) { if (globalThis.KaiBridge) globalThis.KaiBridge.recordHotkey(false); setRecording(false); hotkeyStatus("Đã huỷ ghi phím."); }
-    });
   }
 
   function saveHotkey() {

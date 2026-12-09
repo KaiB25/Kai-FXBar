@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.kai.fxbar",
   "name": "Kai-FXBar",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "main": "index.html",
   "host": {
     "app": "premierepro",
