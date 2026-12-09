@@ -155,10 +155,11 @@ namespace KaiFXBar
             {
                 if (!Visible) { outsideTimer.Stop(); return; }
                 bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
-                if (down && !mouseWasDown && !Bounds.Contains(Cursor.Position)) HideAndReturn(false);
+                if (down && !mouseWasDown && !Bounds.Contains(Cursor.Position)) { Log("outside click"); HideAndReturn(false); }
                 mouseWasDown = down;
             };
-            Deactivate += delegate { if (Visible && !previewMode) HideAndReturn(false); };
+            Deactivate += delegate { Log("deactivate visible=" + Visible + " fg=" + Describe(Native.GetForegroundWindow())); if (Visible && !previewMode) HideAndReturn(false); };
+            Activated += delegate { Log("activated"); };
             MouseWheel += OnWheel;
         }
 
@@ -310,8 +311,28 @@ namespace KaiFXBar
         }
 
         // ------------------------------------------------------------ show / hide
+        // Dev log: %LOCALAPPDATA%Kai-FXBarhelper.log
+        public static void Log(string text)
+        {
+            try
+            {
+                string path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kai-FXBar", "helper.log");
+                System.IO.File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss.fff") + " " + text + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        static string Describe(IntPtr hwnd)
+        {
+            var sb = new System.Text.StringBuilder(128);
+            GetClassName(hwnd, sb, 128);
+            return hwnd.ToString("X") + "/" + sb + "/" + Native.ProcessNameOf(hwnd);
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int max);
+
         public void Toggle()
         {
+            Log("toggle visible=" + Visible + " fg=" + Describe(Native.GetForegroundWindow()));
             if (Visible) { HideAndReturn(true); return; }
             ShowPopup();
         }
@@ -334,6 +355,7 @@ namespace KaiFXBar
             Show();
             Native.ForceForeground(Handle);
             Activate();
+            Log("shown fg=" + Describe(Native.GetForegroundWindow()) + " me=" + Handle.ToString("X"));
             caretOn = true;
             caretTimer.Start();
             mouseWasDown = true;
@@ -363,6 +385,7 @@ namespace KaiFXBar
 
         void HideAndReturn(bool refocus)
         {
+            Log("hide refocus=" + refocus);
             caretTimer.Stop();
             outsideTimer.Stop();
             Hide();

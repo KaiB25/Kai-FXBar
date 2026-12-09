@@ -511,10 +511,30 @@ namespace KaiFXBar
         public Func<bool> Wanted;   // true when the hotkey should fire now (Premiere or the popup in front)
         public Action Pressed;
 
+        // The low-level hook runs on its own thread with nothing else to do: a hook that answers late gets
+        // skipped by Windows (the key reaches Premiere) and is eventually removed without notice. It is
+        // also re-installed every 20 s in case Windows dropped it.
+        readonly ManualResetEvent ready = new ManualResetEvent(false);
+
         public Hotkey()
         {
             proc = Callback;
-            hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+            var thread = new Thread(() =>
+            {
+                hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+                ready.Set();
+                var rehook = new System.Windows.Forms.Timer { Interval = 20000 };
+                rehook.Tick += delegate
+                {
+                    IntPtr fresh = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+                    if (fresh != IntPtr.Zero) { IntPtr old = hook; hook = fresh; if (old != IntPtr.Zero) UnhookWindowsHookEx(old); }
+                };
+                rehook.Start();
+                Application.Run();
+            }) { IsBackground = true, Name = "hotkey-hook" };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            ready.WaitOne(3000);
         }
 
         public bool Installed { get { return hook != IntPtr.Zero; } }
@@ -634,8 +654,9 @@ namespace KaiFXBar
 
         readonly Func<string> marker;
         readonly Func<IntPtr> popup;
-        IntPtr panel = IntPtr.Zero;
-        bool topmost;
+        volatile IntPtr panel = IntPtr.Zero;
+        volatile bool topmost;
+        volatile bool scanning;
         DateTime nextScan = DateTime.MinValue;
 
         public PanelPinner(Func<string> marker, Func<IntPtr> popup) { this.marker = marker; this.popup = popup; }
@@ -682,11 +703,18 @@ namespace KaiFXBar
                 if (premiereFront && ClassOf(fg) == "#32770") premiereFront = false;   // Premiere dialogs stay above the panel
 
                 if (panel != IntPtr.Zero && !IsWindow(panel)) { panel = IntPtr.Zero; topmost = false; }
-                if (panel == IntPtr.Zero && premiereFront && DateTime.UtcNow >= nextScan && fg != popup())
+                if (panel == IntPtr.Zero && premiereFront && DateTime.UtcNow >= nextScan && fg != popup() && !scanning)
                 {
+                    // Window enumeration and WM_GETTEXT can wait on Premiere: never on the UI thread.
                     nextScan = DateTime.UtcNow.AddSeconds(2);
-                    panel = Find(fgPid, marker());
-                    topmost = false;
+                    scanning = true;
+                    string text = marker();
+                    uint pid = fgPid;
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        try { var found = Find(pid, text); if (found != IntPtr.Zero) { panel = found; topmost = false; } }
+                        finally { scanning = false; }
+                    });
                 }
                 if (panel == IntPtr.Zero) return;
                 if (!IsWindowVisible(panel)) { panel = IntPtr.Zero; return; }   // docked again or closed
@@ -976,6 +1004,15 @@ namespace KaiFXBar
         readonly Control invoker;
         readonly Settings settings;
         ToolStripMenuItem openItem;
+        System.Windows.Forms.Timer pidTimer;
+        volatile HashSet<uint> premierePids = new HashSet<uint>();
+
+        void RefreshPremierePids()
+        {
+            var set = new HashSet<uint>();
+            try { foreach (var p in Process.GetProcessesByName("Adobe Premiere Pro")) { set.Add((uint)p.Id); p.Dispose(); } } catch { }
+            premierePids = set;
+        }
         System.Windows.Forms.Timer pinTimer;
 
         public HelperContext()
@@ -1025,12 +1062,20 @@ namespace KaiFXBar
             hotkey = new Hotkey();
             HotkeySpec spec; string parseError;
             if (HotkeySpec.TryParse(settings.Hotkey, out spec, out parseError)) hotkey.Spec = spec;
+            IntPtr popupHandle = popup.Handle;
             hotkey.Wanted = () =>
             {
+                // Called on the hook thread: no process lookups here, only cached ids.
                 IntPtr fg = Native.GetForegroundWindow();
-                if (fg == popup.Handle) return true;
-                return Native.ProcessNameOf(fg).StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase);
+                if (fg == popupHandle) return true;
+                uint pid;
+                Native.GetWindowThreadProcessId(fg, out pid);
+                return premierePids.Contains(pid);
             };
+            RefreshPremierePids();
+            pidTimer = new System.Windows.Forms.Timer { Interval = 2000 };
+            pidTimer.Tick += delegate { RefreshPremierePids(); };
+            pidTimer.Start();
             hotkey.Pressed = () => invoker.BeginInvoke((Action)(() => popup.Toggle()));
             hotkey.Recorded = recorded => invoker.BeginInvoke((Action)(() =>
             {
