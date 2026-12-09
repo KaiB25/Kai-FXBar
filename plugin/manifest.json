@@ -2,7 +2,7 @@
   "manifestVersion": 5,
   "id": "com.kai.fxbar",
   "name": "Kai-FXBar",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "main": "index.html",
   "host": {
     "app": "premierepro",
@@ -19,20 +19,20 @@
         "default": "Kai-FXBar"
       },
       "minimumSize": {
-        "width": 260,
-        "height": 200
+        "width": 340,
+        "height": 420
       },
       "maximumSize": {
         "width": 2000,
         "height": 2000
       },
       "preferredDockedSize": {
-        "width": 320,
-        "height": 420
+        "width": 400,
+        "height": 600
       },
       "preferredFloatingSize": {
-        "width": 360,
-        "height": 460
+        "width": 440,
+        "height": 640
       },
       "icons": [
         {

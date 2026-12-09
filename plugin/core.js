@@ -63,24 +63,24 @@
     return core.items;
   };
 
-  // Video presets from Premiere's preset file (path sent by Kai-FXBar Helper). Audio presets are
-  // listed by Premiere with opaque processor state that UXP cannot set, so they are left out.
+  // Video and audio presets from Premiere's preset file (path sent by Kai-FXBar Helper).
   core.loadPresets = async function (path) {
     try {
       const list = await H.loadPresetFile(path);
       const seen = new Map();
-      core.presetItems = list.filter((preset) => preset.kind === "video").map((preset) => {
+      core.presetItems = list.map((preset) => {
         const base = "preset:" + preset.bin + "/" + preset.name;
         const n = (seen.get(base) || 0) + 1;
         seen.set(base, n);
         const effects = preset.effects.map((e) => e.displayName || e.matchName).filter(Boolean);
+        const audio = preset.kind === "audio";
         return {
           key: n > 1 ? base + "#" + n : base,
           kind: "preset",
           name: preset.name,
           group: preset.bin,
           matchName: "",
-          sub: preset.description || [...new Set(effects)].join(", "),
+          sub: (audio ? "♪ " : "") + (preset.description || [...new Set(effects)].join(", ")),
           alias: [...new Set(effects)].join(" "),
           preset
         };

@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.7.0";
+  const VERSION = "0.8.0";
   
   let socket = null;
   let open = false;
@@ -105,6 +105,10 @@
     start() { if (!started) { started = true; connect(); } },
     connected() { return open; },
     // Ask Kai-FXBar Helper to use another popup shortcut; the answer comes back as a "hotkey" core event.
+    // While the panel's shortcut field has focus the helper stops catching its hotkey.
+    captureHotkey(on) {
+      if (open) send({ type: "hotkeyCapture", on: !!on });
+    },
     setHotkey(spec) {
       if (!open) return false;
       send({ type: "setHotkey", spec: String(spec || "") });

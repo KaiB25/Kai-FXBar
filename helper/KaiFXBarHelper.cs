@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.8.0.0")]
 
 namespace KaiFXBar
 {
@@ -503,6 +503,8 @@ namespace KaiFXBar
         bool swallowUp;
         int swallowVk;
         public volatile HotkeySpec Spec = HotkeySpec.Default;
+        // Set while the Kai-FXBar panel records a new shortcut, so the combo reaches the panel.
+        public DateTime SuspendedUntil = DateTime.MinValue;
         public Func<bool> Wanted;   // true when the hotkey should fire now (Premiere or the popup in front)
         public Action Pressed;
 
@@ -524,7 +526,7 @@ namespace KaiFXBar
                 int msg = wParam.ToInt32();
                 var spec = Spec;
                 if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && swallowUp && vk == swallowVk) { swallowUp = false; return (IntPtr)1; }
-                if (vk == spec.Vk)
+                if (vk == spec.Vk && DateTime.UtcNow >= SuspendedUntil)
                 {
                     bool win = Down(VK_LWIN) || Down(VK_RWIN);
                     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && Down(VK_CONTROL) == spec.Ctrl && Down(VK_MENU) == spec.Alt && Down(VK_SHIFT) == spec.Shift && win == spec.Win)
@@ -867,12 +869,15 @@ namespace KaiFXBar
         {
             string type = Json.Str(map, "type");
             if (role == "uxp" && type == "results") popup.OnResults(map);
+            else if (role == "uxp" && type == "hotkeyCapture")
+                hotkey.SuspendedUntil = Json.Bool(map, "on") ? DateTime.UtcNow.AddSeconds(60) : DateTime.MinValue;
             else if (role == "uxp" && type == "setHotkey")
             {
                 HotkeySpec spec; string error;
                 bool ok = HotkeySpec.TryParse(Json.Str(map, "spec"), out spec, out error);
                 if (ok)
                 {
+                    hotkey.SuspendedUntil = DateTime.MinValue;
                     hotkey.Spec = spec;
                     settings.Hotkey = spec.ToString();
                     settings.Save();

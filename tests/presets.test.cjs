@@ -54,3 +54,18 @@ test("keyframeOffset: scale stretches, anchors keep distance", () => {
   assert.equal(P.keyframeOffset({ ...effect, type: 1 }, 14.5 * T, 4 * T), 0.5 * T);
   assert.equal(P.keyframeOffset({ ...effect, type: 2 }, 14.5 * T, 4 * T), 3.5 * T);
 });
+
+test("audio presets: channel variants grouped, picked by clip layout", () => {
+  const fx = (displayName, channelType, matchName) => ({ mediaType: P.AUDIO, displayName, channelType, matchName: matchName || displayName });
+  const preset = { effects: [fx("Hard Limiter", 1), fx("Hard Limiter", 0), fx("Hard Limiter", 2), fx("DeNoise", 1), fx("DeNoise", 0), fx("DeNoise", 2),
+    fx("Volume", 1, "Internal Volume Stereo"), fx("Volume", 0, "Internal Volume"), fx("Volume", 2, "Internal Volume")] };
+  const groups = P.audioEffects(preset);
+  assert.deepEqual(groups.map((g) => g.displayName + ":" + g.variants.map((v) => v.channelType).join("")), ["Hard Limiter:102", "DeNoise:102", "Volume:102"]);
+  assert.equal(P.pickVariant(groups[0], 0).channelType, 0);
+  assert.equal(P.pickVariant({ variants: [fx("X", 0), fx("X", 2)] }, 1).channelType, 0);
+  assert.equal(P.isAudioIntrinsic(groups[2].variants[0]), true);
+  assert.equal(P.isAudioIntrinsic(groups[0].variants[0]), false);
+  assert.equal(P.channelTypeFromMatchName("Internal Volume Stereo"), 1);
+  assert.equal(P.channelTypeFromMatchName("Internal Volume Mono"), 0);
+  assert.equal(P.channelTypeFromMatchName("Internal Volume 5.1"), 2);
+});

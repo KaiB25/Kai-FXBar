@@ -158,7 +158,16 @@
     if (event.altKey) parts.push("Alt");
     if (event.shiftKey) parts.push("Shift");
     if (event.metaKey) parts.push("Win");
-    const key = event.key;
+    let key = event.key;
+    const code = String(event.code || "");
+    // UXP may leave key empty (or give a control character) for Ctrl/Alt combos: fall back to code.
+    if (!key || key.length === 1 && key.charCodeAt(0) < 32 || key === "Unidentified") {
+      if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
+      else if (/^Digit\d$/.test(code)) key = code.slice(5);
+      else if (code === "Space") key = " ";
+      else if (/^F\d{1,2}$/.test(code)) key = code;
+      else if (code === "Backquote") key = "`";
+    }
     if (!key || MODIFIER_KEYS[key]) return parts.join("+") + (parts.length ? "+" : "");
     let name = key === " " ? "Space" : key.length === 1 ? key.toUpperCase() : key;
     if (name === "Escape") name = "Esc";
@@ -181,6 +190,8 @@
       event.preventDefault();
       event.stopPropagation();
     });
+    input.addEventListener("focus", () => { if (globalThis.KaiBridge) globalThis.KaiBridge.captureHotkey(true); });
+    input.addEventListener("blur", () => { if (globalThis.KaiBridge) globalThis.KaiBridge.captureHotkey(false); });
     $("hotkey-save").addEventListener("click", saveHotkey);
   }
   function saveHotkey() {

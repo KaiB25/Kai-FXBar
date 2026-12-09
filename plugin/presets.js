@@ -91,6 +91,7 @@
       anchorIn: Number(tag(body, "AnchorInPoint") || 0),
       anchorOut: Number(tag(body, "AnchorOutPoint") || 0),
       displayName,
+      channelType: component ? Number(tag(component.body, "ChannelType") || -1) : -1,
       description: (tag(body, "Description") || "").trim(),
       params
     };
@@ -157,6 +158,39 @@
     return t - effect.anchorIn;
   }
 
-  root.KaiPresets = { parsePresets, parseValue, keyframeOffset, VIDEO, AUDIO, INTRINSIC };
+  // Audio presets store each effect once per channel layout (0 mono, 1 stereo, 2 5.1), one after the
+  // other. Group those runs back into one effect with its variants.
+  function audioEffects(preset) {
+    const groups = [];
+    for (const effect of preset.effects) {
+      if (effect.mediaType !== AUDIO) continue;
+      const last = groups[groups.length - 1];
+      const sameRun = last && last.displayName === effect.displayName && !last.variants.some((v) => v.channelType === effect.channelType);
+      if (sameRun) last.variants.push(effect);
+      else groups.push({ displayName: effect.displayName, variants: [effect] });
+    }
+    return groups;
+  }
+
+  // Variant for a clip channel type (0 mono, 1 stereo, 2 5.1): exact, else stereo, else the first.
+  function pickVariant(group, channelType) {
+    return group.variants.find((v) => v.channelType === channelType) ||
+      group.variants.find((v) => v.channelType === 1) || group.variants[0];
+  }
+
+  // "Internal Volume Stereo" / "Internal Volume Mono" / "Internal Volume 5.1" -> 1 / 0 / 2
+  function channelTypeFromMatchName(matchName) {
+    const text = String(matchName || "");
+    if (/5.1/.test(text)) return 2;
+    if (/Stereo/i.test(text)) return 1;
+    if (/Mono/i.test(text)) return 0;
+    return -1;
+  }
+
+  function isAudioIntrinsic(effect) {
+    return /^Internal (Channel )?Volume/.test(effect.matchName) || /^(Volume|Channel Volume)$/.test(effect.displayName);
+  }
+
+  root.KaiPresets = { parsePresets, parseValue, keyframeOffset, audioEffects, pickVariant, channelTypeFromMatchName, isAudioIntrinsic, VIDEO, AUDIO, INTRINSIC };
   if (typeof module !== "undefined" && module.exports) module.exports = root.KaiPresets;
 })(typeof globalThis !== "undefined" ? globalThis : this);

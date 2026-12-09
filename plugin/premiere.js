@@ -545,10 +545,14 @@
         jobs.push({ item, chain, chainCount, component, appended: true, effect, inPoint, duration });
       }
     }
+    return runPresetJobs(project, entry, jobs, missing, targets.length, selected.length);
+  }
+
+  // Shared by video and audio presets: append new effects (step 1), then set values/keyframes on every
+  // component (step 2). A factory component has no parameter access until it sits in a chain.
+  async function runPresetJobs(project, entry, jobs, missing, targetCount, selectedCount) {
     if (!jobs.length) throw new UserError("Preset không có effect nào áp được" + (missing.size ? " (thiếu: " + [...missing].join(", ") + ")." : "."));
     const report = { set: 0, keys: 0, skipped: 0, errors: [] };
-    // Step 1: append the new effects. A factory component has no parameter access until it sits in a
-    // component chain, so step 2 picks the appended components back up from each clip's chain.
     const appended = jobs.filter((job) => job.appended);
     if (appended.length) {
       commit(project, "Kai-FXBar: " + entry.name, () => appended.map((job) => job.chain.createAppendComponentAction(job.component)));
@@ -560,18 +564,62 @@
         job.chain = slot.chain;
       }
     }
-    // Step 2: values and keyframes.
     commit(project, "Kai-FXBar: " + entry.name + " (thông số)", () => {
       const actions = [];
       for (const job of jobs) actions.push(...paramActions(job, report));
       return actions;
     });
-    log("preset", entry.name, "clips", targets.length, "effects", jobs.length, report, "missing", [...missing]);
-    return { count: targets.length, skipped: selected.length - targets.length, effects: jobs.length, missing: [...missing], params: report.set, keys: report.keys, paramSkipped: report.skipped };
+    log("preset", entry.name, "clips", targetCount, "effects", jobs.length, report, "missing", [...missing]);
+    return { count: targetCount, skipped: selectedCount - targetCount, effects: jobs.length, missing: [...missing], params: report.set, keys: report.keys, paramSkipped: report.skipped };
+  }
+
+  // Audio presets: pick the channel-layout variant matching each clip (from its Volume component),
+  // update Volume / Channel Volume in place, create the other effects by display name.
+  async function applyAudioPreset(entry) {
+    const P = root.KaiPresets;
+    const preset = entry.preset;
+    const { project, sequence } = await context();
+    const selected = await selectedItems(sequence);
+    if (!selected.length) throw new UserError("Chưa chọn clip nào trên timeline.");
+    const targets = [];
+    for (const item of selected) if (await mediaKindOf(item) === "audio") targets.push(item);
+    if (!targets.length) throw new UserError("Preset audio: vùng chọn không có clip tiếng nào.");
+    const available = new Set(Array.from(await ppro.AudioFilterFactory.getDisplayNames() || []));
+    const groups = P.audioEffects(preset);
+    const jobs = [];
+    const missing = new Set();
+    for (const item of targets) {
+      const chain = await item.getComponentChain();
+      const chainCount = chain.getComponentCount();
+      const inPoint = ticksOf(await item.getInPoint());
+      const duration = ticksOf(await item.getEndTime()) - ticksOf(await item.getStartTime());
+      let channelType = -1, volume = null, channelVolume = null;
+      for (let c = 0; c < chainCount; c++) {
+        const component = chain.getComponentAtIndex(c);
+        const matchName = String(await component.getMatchName() || "");
+        if (/^Internal Channel Volume/.test(matchName)) { if (!channelVolume) channelVolume = component; }
+        else if (/^Internal Volume/.test(matchName)) { if (!volume) { volume = component; channelType = P.channelTypeFromMatchName(matchName); } }
+      }
+      if (channelType < 0) channelType = 1;
+      for (const group of groups) {
+        const effect = P.pickVariant(group, channelType);
+        if (P.isAudioIntrinsic(effect)) {
+          const component = /Channel/.test(effect.matchName + effect.displayName) ? channelVolume : volume;
+          if (component) jobs.push({ item, chain, component, appended: false, effect, inPoint, duration });
+          else missing.add(group.displayName);
+          continue;
+        }
+        if (!available.has(group.displayName)) { missing.add(group.displayName); continue; }
+        const component = await ppro.AudioFilterFactory.createComponentByDisplayName(group.displayName, item);
+        if (!component) { missing.add(group.displayName); continue; }
+        jobs.push({ item, chain, chainCount, component, appended: true, effect, inPoint, duration });
+      }
+    }
+    return runPresetJobs(project, entry, jobs, missing, targets.length, selected.length);
   }
 
   async function apply(entry, options) {
-    if (entry.kind === "preset") return applyPreset(entry);
+    if (entry.kind === "preset") return entry.preset && entry.preset.kind === "audio" ? applyAudioPreset(entry) : applyPreset(entry);
     if (entry.kind === "vtr") return applyTransition(entry, options);
     return applyEffect(entry);
   }
