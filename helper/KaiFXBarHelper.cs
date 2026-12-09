@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.3.0.0")]
 
 namespace KaiFXBar
 {
@@ -47,13 +47,13 @@ namespace KaiFXBar
             var bridge = new Bridge();
             var done = new ManualResetEvent(false);
             string result = "timeout";
-            bridge.ConnectionChanged += connected =>
+            bridge.ConnectionChanged += (role, connected) =>
             {
-                if (connected) bridge.Send(new Dictionary<string, object> { { "type", "search" }, { "id", 1 }, { "query", "gb ✓ " + new string('x', 300) }, { "kind", "" } });
+                if (connected && role == "selftest") bridge.Send("selftest", new Dictionary<string, object> { { "type", "search" }, { "id", 1 }, { "query", "gb ✓ " + new string('x', 300) }, { "kind", "" } });
             };
-            bridge.Message += map =>
+            bridge.Message += (role, map) =>
             {
-                if (Json.Str(map, "type") == "results") { result = Json.Write(map); done.Set(); }
+                if (role == "selftest" && Json.Str(map, "type") == "results") { result = Json.Write(map); done.Set(); }
             };
             bridge.Start();
             done.WaitOne(15000);
@@ -82,18 +82,38 @@ namespace KaiFXBar
         }
     }
 
-    // ---------------------------------------------------------------- WebSocket server (single client)
+    // ---------------------------------------------------------------- WebSocket server
+    // Clients say who they are in their first message: {"type":"hello","role":"uxp"|"cep"}.
+    // "uxp" = Kai-FXBar UXP plugin (search + apply), "cep" = Kai-FXBar Companion (ExtendScript reads).
     class Bridge
     {
         public const int Port = 47321;
-        public event Action<Dictionary<string, object>> Message;
-        public event Action<bool> ConnectionChanged;
+        public event Action<string, Dictionary<string, object>> Message;   // role, message
+        public event Action<string, bool> ConnectionChanged;               // role, connected
         TcpListener listener;
-        TcpClient client;
-        NetworkStream stream;
-        readonly object writeLock = new object();
+        readonly object gate = new object();
+        readonly Dictionary<string, Conn> byRole = new Dictionary<string, Conn>();
+        readonly Dictionary<int, PendingReply> pending = new Dictionary<int, PendingReply>();
+        int nextRequestId = 1000000;
 
-        public bool Connected { get { return stream != null; } }
+        class Conn
+        {
+            public TcpClient Client;
+            public NetworkStream Stream;
+            public string Role;
+            public readonly object WriteLock = new object();
+        }
+
+        class PendingReply
+        {
+            public readonly ManualResetEvent Done = new ManualResetEvent(false);
+            public Dictionary<string, object> Reply;
+        }
+
+        public bool IsConnected(string role)
+        {
+            lock (gate) return byRole.ContainsKey(role);
+        }
 
         public void Start()
         {
@@ -116,27 +136,39 @@ namespace KaiFXBar
 
         void Serve(TcpClient incoming)
         {
-            NetworkStream s = null;
+            var conn = new Conn { Client = incoming };
             try
             {
                 incoming.NoDelay = true;
-                s = incoming.GetStream();
-                if (!Handshake(s)) { incoming.Close(); return; }
-                // Newest client wins (Premiere restarted, panel reloaded...).
-                var old = client;
-                lock (writeLock) { client = incoming; stream = s; }
-                if (old != null) { try { old.Close(); } catch { } }
-                if (ConnectionChanged != null) ConnectionChanged(true);
-                ReadLoop(s);
+                conn.Stream = incoming.GetStream();
+                if (!Handshake(conn.Stream)) { incoming.Close(); return; }
+                ReadLoop(conn);
             }
             catch { }
             finally
             {
                 bool wasCurrent = false;
-                lock (writeLock) { if (stream == s) { stream = null; client = null; wasCurrent = true; } }
+                lock (gate)
+                {
+                    Conn current;
+                    if (conn.Role != null && byRole.TryGetValue(conn.Role, out current) && current == conn) { byRole.Remove(conn.Role); wasCurrent = true; }
+                }
                 try { incoming.Close(); } catch { }
-                if (wasCurrent && ConnectionChanged != null) ConnectionChanged(false);
+                if (wasCurrent && ConnectionChanged != null) ConnectionChanged(conn.Role, false);
             }
+        }
+
+        void Register(Conn conn, string role)
+        {
+            Conn old = null;
+            lock (gate)
+            {
+                conn.Role = role;
+                byRole.TryGetValue(role, out old);
+                byRole[role] = conn;   // newest client wins (Premiere restarted, plugin reloaded...)
+            }
+            if (old != null && old != conn) { try { old.Client.Close(); } catch { } }
+            if (ConnectionChanged != null) ConnectionChanged(role, true);
         }
 
         static bool Handshake(NetworkStream s)
@@ -180,8 +212,9 @@ namespace KaiFXBar
             }
         }
 
-        void ReadLoop(NetworkStream s)
+        void ReadLoop(Conn conn)
         {
+            var s = conn.Stream;
             var message = new MemoryStream();
             var head = new byte[2];
             while (true)
@@ -204,8 +237,8 @@ namespace KaiFXBar
                 ReadExactly(s, payload, (int)length);
                 if (masked) for (int i = 0; i < payload.Length; i++) payload[i] ^= mask[i % 4];
 
-                if (opcode == 8) { SendFrame(s, 8, new byte[0]); return; }
-                if (opcode == 9) { SendFrame(s, 10, payload); continue; }
+                if (opcode == 8) { SendFrame(conn, 8, new byte[0]); return; }
+                if (opcode == 9) { SendFrame(conn, 10, payload); continue; }
                 if (opcode == 10) continue;
                 if (opcode == 1 || opcode == 0) message.Write(payload, 0, payload.Length);
                 if (fin && (opcode == 1 || opcode == 0))
@@ -213,12 +246,38 @@ namespace KaiFXBar
                     string text = Encoding.UTF8.GetString(message.ToArray());
                     message.SetLength(0);
                     var map = Json.Read(text);
-                    if (map != null && Message != null) Message(map);
+                    if (map == null) continue;
+                    if (Json.Str(map, "type") == "hello")
+                    {
+                        string role = Json.Str(map, "role");
+                        Register(conn, role.Length > 0 ? role : "uxp");
+                    }
+                    if (conn.Role == null) continue;
+                    if (Deliver(map)) continue;
+                    if (Message != null) Message(conn.Role, map);
                 }
             }
         }
 
-        void SendFrame(NetworkStream s, int opcode, byte[] payload)
+        // Replies to Request() go to the waiting caller instead of the Message event.
+        bool Deliver(Dictionary<string, object> map)
+        {
+            object raw;
+            if (!map.TryGetValue("id", out raw) || raw == null) return false;
+            int id;
+            try { id = Convert.ToInt32(raw); } catch { return false; }
+            PendingReply waiter;
+            lock (gate)
+            {
+                if (!pending.TryGetValue(id, out waiter)) return false;
+                pending.Remove(id);
+            }
+            waiter.Reply = map;
+            waiter.Done.Set();
+            return true;
+        }
+
+        static void SendFrame(Conn conn, int opcode, byte[] payload)
         {
             var frame = new MemoryStream();
             frame.WriteByte((byte)(0x80 | opcode));
@@ -227,16 +286,27 @@ namespace KaiFXBar
             else { frame.WriteByte(127); for (int i = 7; i >= 0; i--) frame.WriteByte((byte)((long)payload.Length >> (8 * i))); }
             frame.Write(payload, 0, payload.Length);
             var bytes = frame.ToArray();
-            lock (writeLock) { s.Write(bytes, 0, bytes.Length); }
+            lock (conn.WriteLock) { conn.Stream.Write(bytes, 0, bytes.Length); }
         }
 
-        public bool Send(object value)
+        public bool Send(string role, object value)
         {
-            NetworkStream s;
-            lock (writeLock) { s = stream; }
-            if (s == null) return false;
-            try { SendFrame(s, 1, Encoding.UTF8.GetBytes(Json.Write(value))); return true; }
+            Conn conn;
+            lock (gate) { if (!byRole.TryGetValue(role, out conn)) return false; }
+            try { SendFrame(conn, 1, Encoding.UTF8.GetBytes(Json.Write(value))); return true; }
             catch { return false; }
+        }
+
+        // Blocking request/reply (call off the UI thread). Returns null on timeout or when not connected.
+        public Dictionary<string, object> Request(string role, Dictionary<string, object> message, int timeoutMs)
+        {
+            var waiter = new PendingReply();
+            int id;
+            lock (gate) { id = ++nextRequestId; pending[id] = waiter; }
+            message["id"] = id;
+            if (!Send(role, message)) { lock (gate) pending.Remove(id); return null; }
+            if (!waiter.Done.WaitOne(timeoutMs)) { lock (gate) pending.Remove(id); return null; }
+            return waiter.Reply;
         }
     }
 
@@ -338,6 +408,161 @@ namespace KaiFXBar
         }
     }
 
+    // ---------------------------------------------------------------- Apply orchestration
+    // Effects and transitions on selected clips: one request to the UXP plugin.
+    // Transition with nothing selected (edit points selected in the timeline): the companion reads the
+    // transitions, we press Premiere's "Apply Default Transitions to Selection" shortcut, the companion
+    // finds the new ones and the plugin swaps them for the chosen transition. If nothing new appears
+    // (no edit point selected) the plugin falls back to the cut under the playhead.
+    class Orchestrator
+    {
+        readonly Bridge bridge;
+        public Orchestrator(Bridge bridge) { this.bridge = bridge; }
+
+        static Dictionary<string, object> Msg(params object[] pairs)
+        {
+            var map = new Dictionary<string, object>();
+            for (int i = 0; i + 1 < pairs.Length; i += 2) map[(string)pairs[i]] = pairs[i + 1];
+            return map;
+        }
+
+        System.Collections.ArrayList Snapshot()
+        {
+            var reply = bridge.Request("cep", Msg("type", "snapshot"), 4000);
+            if (reply == null || reply.ContainsKey("error")) return null;
+            object raw;
+            return reply.TryGetValue("transitions", out raw) ? raw as System.Collections.ArrayList : null;
+        }
+
+        static string SpanKey(object entry)
+        {
+            var map = entry as Dictionary<string, object>;
+            if (map == null) return "";
+            return Convert.ToString(map["track"]) + ":" + Convert.ToString(map["start"]) + ":" + Convert.ToString(map["end"]);
+        }
+
+        static bool Outcome(Dictionary<string, object> reply, out string message)
+        {
+            if (reply == null) { message = "Plugin trong Premiere không phản hồi."; return false; }
+            message = Json.Str(reply, "message");
+            return Json.Bool(reply, "ok");
+        }
+
+        public bool Apply(string key, string kind, IntPtr premiere, out string message)
+        {
+            bool transition = kind == "vtr";
+            bool companion = transition && bridge.IsConnected("cep");
+            var before = companion ? Snapshot() : null;
+            var reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", before != null, "existing", before), 20000);
+            if (reply == null || !Json.Bool(reply, "needEditPoint")) return Outcome(reply, out message);
+
+            // Edit-point flow.
+            Shortcut shortcut = Shortcut.ForCommand(premiere, "cmd.sequence.applydefaulttransitions");
+            if (shortcut == null)
+            {
+                message = "Chưa gán phím cho lệnh Premiere \"Apply Default Transitions to Selection\" (Sequence menu).";
+                return false;
+            }
+            Thread.Sleep(120);
+            if (Native.GetForegroundWindow() != premiere) { Native.ForceForeground(premiere); Thread.Sleep(150); }
+            var seen = new HashSet<string>();
+            foreach (var entry in before) seen.Add(SpanKey(entry));
+            shortcut.Press();
+
+            var added = new System.Collections.ArrayList();
+            for (int attempt = 0; attempt < 14 && added.Count == 0; attempt++)
+            {
+                Thread.Sleep(attempt == 0 ? 200 : 150);
+                var after = Snapshot();
+                if (after == null) continue;
+                foreach (var entry in after) if (!seen.Contains(SpanKey(entry))) added.Add(entry);
+            }
+            if (added.Count == 0)
+            {
+                // No edit point was selected: use the cut under the playhead instead.
+                reply = bridge.Request("uxp", Msg("type", "apply", "key", key, "editPoint", false, "existing", before), 20000);
+                return Outcome(reply, out message);
+            }
+            reply = bridge.Request("uxp", Msg("type", "replace", "key", key, "spans", added), 20000);
+            return Outcome(reply, out message);
+        }
+    }
+
+    // A Premiere keyboard shortcut read from the active .kys layout, pressed with SendInput.
+    class Shortcut
+    {
+        public int Vk;
+        public bool Ctrl, Alt, Shift;
+
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+        const uint KEYUP = 0x2;
+
+        public void Press()
+        {
+            if (Ctrl) keybd_event(0x11, 0, 0, UIntPtr.Zero);
+            if (Alt) keybd_event(0x12, 0, 0, UIntPtr.Zero);
+            if (Shift) keybd_event(0x10, 0, 0, UIntPtr.Zero);
+            keybd_event((byte)Vk, 0, 0, UIntPtr.Zero);
+            keybd_event((byte)Vk, 0, KEYUP, UIntPtr.Zero);
+            if (Shift) keybd_event(0x10, 0, KEYUP, UIntPtr.Zero);
+            if (Alt) keybd_event(0x12, 0, KEYUP, UIntPtr.Zero);
+            if (Ctrl) keybd_event(0x11, 0, KEYUP, UIntPtr.Zero);
+        }
+
+        // Premiere stores layouts in Documents\Adobe\Premiere Pro\<major>.0\Profile-*\Win\<name>.kys and
+        // names the active one in "Adobe Premiere Pro Prefs" (FE.Prefs.Shortcuts.Filename).
+        // Returns null when the command has no shortcut; the Premiere default when the files are missing.
+        public static Shortcut ForCommand(IntPtr premiereWindow, string command)
+        {
+            var fallback = new Shortcut { Vk = 0x44, Shift = true };   // Shift+D (Premiere default)
+            try
+            {
+                string version = "26.0";
+                uint pid;
+                Native.GetWindowThreadProcessId(premiereWindow, out pid);
+                try
+                {
+                    using (var process = Process.GetProcessById((int)pid))
+                        version = FileVersionInfo.GetVersionInfo(process.MainModule.FileName).FileMajorPart + ".0";
+                }
+                catch { }
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Adobe", "Premiere Pro", version);
+                if (!Directory.Exists(root)) return fallback;
+                foreach (var profile in Directory.GetDirectories(root, "Profile-*"))
+                {
+                    string prefs = Path.Combine(profile, "Adobe Premiere Pro Prefs");
+                    if (!File.Exists(prefs)) continue;
+                    var match = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(prefs), "<FE.Prefs.Shortcuts.Filename>([^<]+)</FE.Prefs.Shortcuts.Filename>");
+                    if (!match.Success) return fallback;
+                    string kys = Path.Combine(profile, "Win", match.Groups[1].Value);
+                    if (!File.Exists(kys)) return fallback;
+                    return Parse(File.ReadAllText(kys), command);
+                }
+            }
+            catch { }
+            return fallback;
+        }
+
+        static Shortcut Parse(string kys, string command)
+        {
+            int at = kys.IndexOf("<commandname>" + command + "</commandname>", StringComparison.Ordinal);
+            if (at < 0) return null;
+            int start = kys.LastIndexOf("<item.", at, StringComparison.Ordinal);
+            if (start < 0) return null;
+            string block = kys.Substring(start, at - start);
+            var vk = System.Text.RegularExpressions.Regex.Match(block, "<virtualkey>(\\d+)</virtualkey>");
+            if (!vk.Success) return null;
+            long value = long.Parse(vk.Groups[1].Value);
+            return new Shortcut
+            {
+                Vk = (int)(value & 0xFFFF),
+                Ctrl = block.Contains("<modifier.ctrl>true</modifier.ctrl>"),
+                Alt = block.Contains("<modifier.alt>true</modifier.alt>"),
+                Shift = block.Contains("<modifier.shift>true</modifier.shift>")
+            };
+        }
+    }
+
     // ---------------------------------------------------------------- Result row model
     class Row
     {
@@ -362,7 +587,6 @@ namespace KaiFXBar
         bool showHidden;
         int requestId;
         int lastSearchId;
-        int pendingApplyId;
         IntPtr returnTo = IntPtr.Zero;
         readonly Font nameFont = new Font("Segoe UI", 10.5f);
         readonly Font subFont = new Font("Segoe UI", 8f);
@@ -457,7 +681,7 @@ namespace KaiFXBar
             var area = screen.WorkingArea;
             Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + area.Height / 4);
             input.Text = "";
-            SetStatus(bridge.Connected ? "" : "Chưa nối được plugin trong Premiere (đang chờ…)", !bridge.Connected);
+            SetStatus(bridge.IsConnected("uxp") ? "" : "Chưa nối được plugin trong Premiere (đang chờ…)", !bridge.IsConnected("uxp"));
             Show();
             Native.ForceForeground(Handle);
             Activate();
@@ -480,7 +704,7 @@ namespace KaiFXBar
         void Search()
         {
             lastSearchId = ++requestId;
-            if (!bridge.Send(new Dictionary<string, object> {
+            if (!bridge.Send("uxp", new Dictionary<string, object> {
                 { "type", "search" }, { "id", lastSearchId }, { "query", input.Text }, { "kind", Filters[filter] }, { "showHidden", showHidden } }))
             {
                 rows.Clear();
@@ -515,7 +739,7 @@ namespace KaiFXBar
             list.EndUpdate();
             if (rows.Count > 0) list.SelectedIndex = keep >= 0 && keep < rows.Count && pendingKeepSelection ? keep : 0;
             pendingKeepSelection = false;
-            if (status.ForeColor != Color.FromArgb(255, 138, 128) || bridge.Connected)
+            if (status.ForeColor != Color.FromArgb(255, 138, 128) || bridge.IsConnected("uxp"))
             {
                 if (rows.Count == 0)
                     SetStatus(input.Text.Trim().Length > 0 ? "Không tìm thấy." : "Gõ tên effect / transition. Mục ★ và dùng gần đây hiện ở đây.", false);
@@ -525,26 +749,22 @@ namespace KaiFXBar
 
         bool pendingKeepSelection;
 
-        public void OnApplied(Dictionary<string, object> map)
+        // Called on the UI thread when an apply finished (ok or not).
+        public void ShowOutcome(bool ok, string message)
         {
-            int id = Convert.ToInt32(map["id"]);
-            if (id != pendingApplyId) return;
-            pendingApplyId = 0;
-            bool ok = Json.Bool(map, "ok");
-            string message = Json.Str(map, "message");
-            if (ok)
+            if (ok) { if (OnAppliedOk != null) OnAppliedOk(message); return; }
+            if (!Visible)
             {
-                if (OnAppliedOk != null) OnAppliedOk(message);
-                if (Visible) HideAndReturn(true);
+                Show();
+                Native.ForceForeground(Handle);
+                Activate();
+                input.Focus();
             }
-            else
-            {
-                if (!Visible) { Show(); Native.ForceForeground(Handle); }
-                SetStatus(message, true);
-            }
+            SetStatus(message, true);
         }
 
         public Action<string> OnAppliedOk;
+        public Action<string, string, string, IntPtr> ApplyRequested;   // key, kind, name, Premiere window
 
         public void OnConnection(bool connected)
         {
@@ -558,15 +778,12 @@ namespace KaiFXBar
             int index = list.SelectedIndex;
             if (index < 0 || index >= rows.Count) return;
             var row = rows[index];
-            pendingApplyId = ++requestId;
-            SetStatus("Đang áp " + row.Name + "…", false);
-            if (!bridge.Send(new Dictionary<string, object> { { "type", "apply" }, { "id", pendingApplyId }, { "key", row.Key } }))
-                SetStatus("Chưa nối được plugin trong Premiere.", true);
-            else
-            {
-                // Hand focus back to Premiere right away; errors re-open the popup.
-                HideAndReturn(true);
-            }
+            if (!bridge.IsConnected("uxp")) { SetStatus("Chưa nối được plugin trong Premiere.", true); return; }
+            // Hand focus back to Premiere right away (the edit-point flow presses keys there);
+            // errors re-open the popup.
+            IntPtr premiere = returnTo;
+            HideAndReturn(true);
+            if (ApplyRequested != null) ApplyRequested(row.Key, row.Kind, row.Name, premiere);
         }
 
         void Toggle(string what)
@@ -574,7 +791,7 @@ namespace KaiFXBar
             int index = list.SelectedIndex;
             if (index < 0 || index >= rows.Count) return;
             pendingKeepSelection = true;
-            bridge.Send(new Dictionary<string, object> { { "type", "toggle" }, { "id", ++requestId }, { "what", what }, { "key", rows[index].Key } });
+            bridge.Send("uxp", new Dictionary<string, object> { { "type", "toggle" }, { "id", ++requestId }, { "what", what }, { "key", rows[index].Key } });
             Search();
         }
 
@@ -668,12 +885,23 @@ namespace KaiFXBar
 
             popup.OnAppliedOk = delegate(string message) { };
 
-            bridge.Message += map => invoker.BeginInvoke((Action)(() => OnMessage(map)));
-            bridge.ConnectionChanged += connected => invoker.BeginInvoke((Action)(() =>
+            bridge.Message += (role, map) => invoker.BeginInvoke((Action)(() => OnMessage(role, map)));
+            bridge.ConnectionChanged += (role, connected) => invoker.BeginInvoke((Action)(() =>
             {
-                tray.Text = connected ? "Kai-FXBar: đã nối Premiere" : "Kai-FXBar: chờ Premiere";
-                popup.OnConnection(connected);
+                tray.Text = Truncate("Kai-FXBar: plugin " + (bridge.IsConnected("uxp") ? "✓" : "✗") + " · companion " + (bridge.IsConnected("cep") ? "✓" : "✗"), 63);
+                if (role == "uxp") popup.OnConnection(connected);
             }));
+            var orchestrator = new Orchestrator(bridge);
+            popup.ApplyRequested = (key, kind, name, premiere) => ThreadPool.QueueUserWorkItem(delegate
+            {
+                string message;
+                bool ok = orchestrator.Apply(key, kind, premiere, out message);
+                invoker.BeginInvoke((Action)(() =>
+                {
+                    tray.Text = Truncate("Kai-FXBar: " + message, 63);
+                    popup.ShowOutcome(ok, message);
+                }));
+            });
             try { bridge.Start(); }
             catch (Exception error)
             {
@@ -692,16 +920,9 @@ namespace KaiFXBar
                 MessageBox.Show("Không cài được bắt phím Ctrl+Space.", "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
-        void OnMessage(Dictionary<string, object> map)
+        void OnMessage(string role, Dictionary<string, object> map)
         {
-            string type = Json.Str(map, "type");
-            if (type == "results") popup.OnResults(map);
-            else if (type == "applied")
-            {
-                popup.OnApplied(map);
-                tray.Text = Truncate("Kai-FXBar: " + Json.Str(map, "message"), 63);
-            }
-            else if (type == "hello") tray.Text = "Kai-FXBar: đã nối Premiere";
+            if (role == "uxp" && Json.Str(map, "type") == "results") popup.OnResults(map);
         }
 
         static string Truncate(string text, int max) { return text.Length <= max ? text : text.Substring(0, max - 1) + "…"; }

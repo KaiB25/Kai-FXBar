@@ -75,30 +75,42 @@
 
   core.describe = function (item, outcome) {
     if (item.kind === "vtr") {
-      return "✓ " + item.name + ": " + outcome.count + (outcome.mode === "playhead" ? " điểm cắt dưới playhead" : " đầu clip");
+      const where = outcome.mode === "playhead" ? " điểm cắt dưới playhead" : outcome.mode === "editpoint" ? " điểm cắt đã chọn" : " đầu clip";
+      return "✓ " + item.name + ": " + outcome.count + where;
     }
     return "✓ " + item.name + " → " + outcome.count + " clip" + (outcome.skipped ? " (bỏ qua " + outcome.skipped + " clip khác loại)" : "");
   };
 
-  // Resolves to { ok, message }.
-  core.applyKey = async function (key) {
+  // Resolves to { ok, message } (or { ok:false, needEditPoint:true } for a transition with nothing selected
+  // when options.editPoint is set). options: { editPoint, existing } (see KaiHost.apply).
+  core.applyKey = async function (key, options) {
+    return run(key, (item) => H.apply(item, options || {}));
+  };
+
+  // Swap the default transitions Premiere just added (spans from the CEP companion) for this one.
+  core.replaceKey = async function (key, spans) {
+    return run(key, (item) => H.replaceTransitions(item, spans || []));
+  };
+
+  async function run(key, action) {
     const item = core.byKey.get(key);
     if (!item) return { ok: false, message: "Không tìm thấy mục này trong danh sách (thử ⟳ đọc lại)." };
     if (core.busy) return { ok: false, message: "Đang áp lệnh trước, thử lại." };
     core.busy = true;
     try {
-      const outcome = await H.apply(item);
+      const outcome = await action(item);
       core.state.recents = [key, ...core.state.recents.filter((k) => k !== key)].slice(0, 30);
       core.saveState();
       emit({ type: "state" });
       return { ok: true, message: core.describe(item, outcome) };
     } catch (error) {
+      if (error instanceof H.NeedEditPoint) return { ok: false, needEditPoint: true, message: "" };
       H.log("apply FAILED", key, String(error && error.stack || error));
       return { ok: false, message: error instanceof H.UserError ? error.message : "Lỗi: " + (error && error.message || error) };
     } finally {
       core.busy = false;
     }
-  };
+  }
 
   core.start = function () {
     if (!core.ready) {

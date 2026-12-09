@@ -168,17 +168,27 @@
     return TICKS_PER_SECOND / 30;
   }
 
-  async function hasTransition(item, atStart) {
-    try {
-      const positions = ppro.Constants.TransitionPosition;
-      return !!(await item.hasVideoTransition(atStart ? positions.START : positions.END));
-    } catch (_) { return false; }
+  class NeedEditPoint extends Error {}
+
+  // existing: transition spans from the CEP companion [{track,start,end}] (UXP 26.3 cannot read them).
+  function edgeCovered(existing, track, at, tolerance) {
+    return (existing || []).some((span) => span.track === track && at >= span.start - tolerance && at <= span.end + tolerance);
+  }
+
+  async function clipInfos(sequence, trackIndex) {
+    const track = await sequence.getVideoTrack(trackIndex);
+    const clips = Array.from(await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || []).map(videoView);
+    const infos = [];
+    for (const item of clips) infos.push({ item, start: ticksOf(await item.getStartTime()), end: ticksOf(await item.getEndTime()) });
+    return infos;
   }
 
   // Selected video clips -> both edges (a cut shared by two selected clips is done once).
-  // Nothing selected -> the cut under the playhead on every video track that has one.
-  async function transitionJobs(sequence, selected) {
+  // Nothing selected -> NeedEditPoint (popup: Premiere applies its default transition to the selected
+  // edit point, then replaceTransitions swaps it) or, from the panel, the cut under the playhead.
+  async function transitionJobs(sequence, selected, options) {
     const tolerance = (await frameTicks(sequence)) / 2;
+    const existing = options.existing;
     const jobs = [];
     const videos = [];
     for (const raw of selected) {
@@ -189,59 +199,150 @@
     if (videos.length) {
       for (const clip of videos) {
         const abutsSelected = videos.some((other) => other !== clip && other.track === clip.track && Math.abs(other.end - clip.start) <= tolerance);
-        if (!abutsSelected && !(await hasTransition(clip.item, true))) jobs.push({ item: clip.item, atStart: true });
-        if (!(await hasTransition(clip.item, false))) jobs.push({ item: clip.item, atStart: false });
+        if (!abutsSelected && !edgeCovered(existing, clip.track, clip.start, tolerance)) jobs.push({ item: clip.item, atStart: true });
+        if (!edgeCovered(existing, clip.track, clip.end, tolerance)) jobs.push({ item: clip.item, atStart: false });
       }
       return { jobs, mode: "selection", clips: videos.length };
     }
+    if (options.editPoint) throw new NeedEditPoint("edit point");
     const playhead = ticksOf(await sequence.getPlayerPosition());
-    const clipType = ppro.Constants.TrackItemType.CLIP;
     const trackCount = await sequence.getVideoTrackCount();
     for (let t = 0; t < trackCount; t++) {
-      const track = await sequence.getVideoTrack(t);
-      const clips = Array.from(await track.getTrackItems(clipType, false) || []).map(videoView);
+      const clips = await clipInfos(sequence, t);
       let job = null;
-      for (const clip of clips) {
-        const end = ticksOf(await clip.getEndTime());
-        if (Math.abs(end - playhead) <= tolerance) { job = { item: clip, atStart: false }; break; }
+      const left = clips.find((c) => Math.abs(c.end - playhead) <= tolerance);
+      if (left) job = { item: left.item, atStart: false };
+      else {
+        const right = clips.find((c) => Math.abs(c.start - playhead) <= tolerance);
+        if (right) job = { item: right.item, atStart: true };
       }
-      if (!job) {
-        for (const clip of clips) {
-          const start = ticksOf(await clip.getStartTime());
-          if (Math.abs(start - playhead) <= tolerance) { job = { item: clip, atStart: true }; break; }
-        }
-      }
-      if (job && !(await hasTransition(job.item, job.atStart))) jobs.push(job);
+      if (job && !edgeCovered(existing, t, playhead, tolerance)) jobs.push(job);
     }
     return { jobs, mode: "playhead", clips: 0 };
   }
 
-  async function applyTransition(entry) {
+  async function makeTransitions(entry, count) {
+    const list = [];
+    for (let i = 0; i < count; i++) {
+      const transition = await ppro.TransitionFactory.createVideoTransition(entry.matchName);
+      if (!transition) throw new Error("Premiere không tạo được transition " + entry.name + ".");
+      list.push(transition);
+    }
+    return list;
+  }
+
+  function addOptions(atStart, durationTicks) {
+    const options = ppro.AddTransitionOptions();
+    options.setApplyToStart(atStart);
+    if (durationTicks > 0 && ppro.TickTime && typeof ppro.TickTime.createWithTicks === "function") {
+      options.setDuration(ppro.TickTime.createWithTicks(String(Math.round(durationTicks))));
+    }
+    return options;
+  }
+
+  async function applyTransition(entry, options) {
     const { project, sequence } = await context();
     const selected = await selectedItems(sequence);
-    const plan = await transitionJobs(sequence, selected);
+    const plan = await transitionJobs(sequence, selected, options || {});
     if (!plan.jobs.length) {
       throw new UserError(plan.mode === "selection"
         ? "Các clip đã chọn đều có transition ở hai đầu rồi."
-        : "Không có điểm cắt nào dưới playhead (hoặc đã có transition). Chọn clip hoặc đặt playhead đúng điểm cắt.");
+        : "Không có điểm cắt nào dưới playhead (hoặc đã có transition). Chọn điểm cắt, chọn clip, hoặc đặt playhead đúng điểm cắt.");
     }
-    const prepared = [];
-    for (const job of plan.jobs) {
-      const transition = await ppro.TransitionFactory.createVideoTransition(entry.matchName);
-      if (!transition) throw new Error("Premiere không tạo được transition " + entry.name + ".");
-      prepared.push({ job, transition });
-    }
-    commit(project, "Kai-FXBar: " + entry.name, () => prepared.map(({ job, transition }) => {
-      const options = ppro.AddTransitionOptions();
-      options.setApplyToStart(job.atStart);
-      return job.item.createAddVideoTransitionAction(transition, options);
-    }));
-    log("transition", entry.name, plan.mode, "edges", prepared.length);
-    return { count: prepared.length, mode: plan.mode };
+    const transitions = await makeTransitions(entry, plan.jobs.length);
+    commit(project, "Kai-FXBar: " + entry.name, () => plan.jobs.map((job, i) =>
+      job.item.createAddVideoTransitionAction(transitions[i], addOptions(job.atStart, 0))));
+    log("transition", entry.name, plan.mode, "edges", plan.jobs.length);
+    return { count: plan.jobs.length, mode: plan.mode };
   }
 
-  async function apply(entry) {
-    if (entry.kind === "vtr") return applyTransition(entry);
+  // spans: transitions Premiere just added (default transition on the selected edit points), as read
+  // by the CEP companion. Each is removed and replaced by entry, keeping its duration, in one Undo step.
+  async function replaceTransitions(entry, spans) {
+    const { project, sequence } = await context();
+    const tolerance = (await frameTicks(sequence)) / 2;
+    const positions = ppro.Constants.TransitionPosition;
+    const byTrack = new Map();
+    const jobs = [];
+    for (const span of spans) {
+      if (!byTrack.has(span.track)) byTrack.set(span.track, await clipInfos(sequence, span.track));
+      const clips = byTrack.get(span.track);
+      const inSpan = (time) => time >= span.start - tolerance && time <= span.end + tolerance;
+      const near = (x, y) => Math.abs(x - y) <= tolerance;
+      let job = null;
+      // 1. a cut between two adjacent clips inside the span (two-sided transition)
+      const left = clips.find((c) => inSpan(c.end) && clips.some((d) => d !== c && near(d.start, c.end)));
+      if (left) job = { item: left.item, atStart: false, cut: left.end };
+      // 2. single-sided at a clip start, 3. single-sided at a clip end
+      if (!job) { const c = clips.find((x) => near(x.start, span.start)); if (c) job = { item: c.item, atStart: true, cut: c.start }; }
+      if (!job) { const c = clips.find((x) => near(x.end, span.end)); if (c) job = { item: c.item, atStart: false, cut: c.end }; }
+      if (!job) { log("replace: no clip edge for span", span); continue; }
+      job.duration = span.end - span.start;
+      job.ratio = job.duration > 0 ? (job.cut - span.start) / job.duration : null;
+      jobs.push(job);
+    }
+    if (!jobs.length) throw new UserError("Không xác định được điểm cắt của transition vừa áp.");
+    const transitions = await makeTransitions(entry, jobs.length);
+    commit(project, "Kai-FXBar: " + entry.name, () => {
+      const actions = [];
+      jobs.forEach((job, i) => {
+        actions.push(job.item.createRemoveVideoTransitionAction(job.atStart ? positions.START : positions.END));
+        actions.push(job.item.createAddVideoTransitionAction(transitions[i], addOptions(job.atStart, job.duration)));
+      });
+      return actions;
+    });
+    log("replace", entry.name, jobs.map((j) => ({ atStart: j.atStart, cut: j.cut, duration: j.duration, ratio: j.ratio })));
+    return { count: jobs.length, mode: "editpoint" };
+  }
+
+  async function debugTrack(index) {
+    const { sequence } = await context();
+    const track = await sequence.getVideoTrack(index);
+    const out = { track: index, clips: [] };
+    const raw = Array.from(await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || []);
+    for (const item of raw.slice(0, 12)) {
+      const view = videoView(item);
+      const info = { sameAfterCast: view === item };
+      try { info.name = await item.getName(); } catch (e) { info.nameErr = String(e); }
+      try { info.start = ticksOf(await item.getStartTime()); info.end = ticksOf(await item.getEndTime()); } catch (e) { info.timeErr = String(e); }
+      info.has = {};
+      for (const arg of [undefined, 0, 1, 2, "START", "END"]) {
+        try { info.has[String(arg)] = await (arg === undefined ? view.hasVideoTransition() : view.hasVideoTransition(arg)); }
+        catch (e) { info.has[String(arg)] = "ERR " + String(e && e.message || e); }
+      }
+      try { info.protoView = Object.getOwnPropertyNames(Object.getPrototypeOf(view)).filter((n) => /ransition/.test(n)); } catch (_) {}
+      out.clips.push(info);
+    }
+    out.pproKeys = Object.keys(ppro).sort();
+    const transitions = Array.from(await track.getTrackItems(ppro.Constants.TrackItemType.TRANSITION, false) || []);
+    out.transitions = [];
+    for (const item of transitions.slice(0, 4)) {
+      const info = { typeofItem: typeof item, chain: [] };
+      let proto = item;
+      for (let depth = 0; proto && depth < 5; depth++) {
+        try { info.chain.push(Object.getOwnPropertyNames(proto).slice(0, 40)); } catch (_) {}
+        proto = Object.getPrototypeOf(proto);
+      }
+      try { info.str = String(item); } catch (_) {}
+      for (const caster of ["VideoClipTrackItem", "AudioClipTrackItem", "VideoTransition", "TrackItem"]) {
+        try {
+          if (ppro[caster] && typeof ppro[caster].cast === "function") {
+            const cast = ppro[caster].cast(item);
+            const r = {};
+            try { r.start = ticksOf(await cast.getStartTime()); r.end = ticksOf(await cast.getEndTime()); } catch (e) { r.err = String(e && e.message || e); }
+            try { r.name = await cast.getName(); } catch (_) {}
+            try { r.matchName = await cast.getMatchName(); } catch (_) {}
+            info["cast_" + caster] = r;
+          }
+        } catch (e) { info["cast_" + caster] = "ERR " + String(e && e.message || e); }
+      }
+      out.transitions.push(info);
+    }
+    return out;
+  }
+
+  async function apply(entry, options) {
+    if (entry.kind === "vtr") return applyTransition(entry, options);
     return applyEffect(entry);
   }
 
@@ -260,10 +361,50 @@
     try {
       const { sequence } = await context();
       report.sequence = { name: sequence.name, timebase: await sequence.getTimebase(), playhead: ticksOf(await sequence.getPlayerPosition()) };
+      const selectionObject = await sequence.getSelection();
+      try {
+        const proto = selectionObject && Object.getPrototypeOf(selectionObject);
+        report.selectionMethods = proto ? Object.getOwnPropertyNames(proto) : [];
+      } catch (_) {}
+      try {
+        const raw = selectionObject && typeof selectionObject.getItems === "function" ? await selectionObject.getItems() : null;
+        report.rawItems = [];
+        for (const item of Array.from(raw || []).slice(0, 20)) {
+          const entry = {};
+          try { entry.proto = Object.getOwnPropertyNames(Object.getPrototypeOf(item)).slice(0, 40); } catch (_) {}
+          try { entry.type = await item.getType(); } catch (_) {}
+          try { entry.name = await item.getName(); } catch (_) {}
+          try { entry.matchName = await item.getMatchName(); } catch (_) {}
+          try { entry.track = await item.getTrackIndex(); } catch (_) {}
+          try { entry.start = ticksOf(await item.getStartTime()); entry.end = ticksOf(await item.getEndTime()); } catch (_) {}
+          try { entry.mediaType = guidStr(await item.getMediaType()); } catch (_) {}
+          report.rawItems.push(entry);
+        }
+      } catch (error) { report.rawItemsError = String(error); }
+      try {
+        report.transitions = [];
+        const trackCount = await sequence.getVideoTrackCount();
+        for (let t = 0; t < trackCount && t < 12; t++) {
+          const track = await sequence.getVideoTrack(t);
+          const list = Array.from(await track.getTrackItems(ppro.Constants.TrackItemType.TRANSITION, false) || []);
+          const entry = { track: t, count: list.length, first: [] };
+          for (const item of list.slice(0, 3)) {
+            const info = {};
+            try { info.proto = Object.getOwnPropertyNames(Object.getPrototypeOf(item)).slice(0, 30); } catch (_) {}
+            try { info.name = await item.getName(); } catch (_) {}
+            try { info.matchName = await item.getMatchName(); } catch (_) {}
+            try { info.start = ticksOf(await item.getStartTime()); info.end = ticksOf(await item.getEndTime()); } catch (_) {}
+            entry.first.push(info);
+          }
+          report.transitions.push(entry);
+        }
+      } catch (error) { report.transitionsError = String(error); }
       const selected = await selectedItems(sequence);
       report.selection = [];
       for (const item of selected.slice(0, 20)) {
         const entry = { kind: await mediaKindOf(item) };
+        try { entry.type = await item.getType(); } catch (_) {}
+        try { entry.selected = await item.getIsSelected(); } catch (_) {}
         try { entry.name = await item.getName(); } catch (_) {}
         try { entry.mediaType = guidStr(await item.getMediaType()); } catch (_) {}
         try { entry.track = await item.getTrackIndex(); } catch (_) {}
@@ -280,5 +421,5 @@
     return report;
   }
 
-  root.KaiHost = { loadCatalog, apply, diagnose, log, UserError };
+  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, log, UserError, NeedEditPoint };
 })(globalThis);

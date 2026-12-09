@@ -13,7 +13,7 @@ const child = spawn(exe, ["--selftest", out], { stdio: "ignore" });
 
 setTimeout(() => {
   const ws = new WebSocket("ws://127.0.0.1:47321/kai-fxbar");
-  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", version: "test" }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: "hello", role: "selftest", version: "test" }));
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
     if (msg.type !== "search") return;

@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.2.0";
+  const VERSION = "0.3.0";
   const RESULT_LIMIT = 40;
 
   let socket = null;
@@ -35,7 +35,10 @@
       try { await C.start(); } catch (_) {}
       send({ type: "results", id, items: resultsFor(message.query, message.kind, message.showHidden), total: C.items.length });
     } else if (message.type === "apply") {
-      const outcome = await C.applyKey(message.key);
+      const outcome = await C.applyKey(message.key, { editPoint: !!message.editPoint, existing: message.existing || null });
+      send({ type: "applied", id, ok: outcome.ok, message: outcome.message, needEditPoint: !!outcome.needEditPoint });
+    } else if (message.type === "replace") {
+      const outcome = await C.replaceKey(message.key, message.spans);
       send({ type: "applied", id, ok: outcome.ok, message: outcome.message });
     } else if (message.type === "toggle") {
       C.toggle(message.what, message.key);
@@ -44,6 +47,12 @@
       try { await C.reload(); } catch (_) {}
       const count = C.counts();
       send({ type: "reloaded", id, message: count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition" });
+    } else if (message.type === "diagnose") {
+      const report = await H.diagnose(C.items);
+      send({ type: "diagnosed", id, report });
+    } else if (message.type === "debugTrack") {
+      try { send({ type: "debugTrack", id, data: await H.debugTrack(Number(message.track) || 0) }); }
+      catch (error) { send({ type: "debugTrack", id, error: String(error && error.stack || error) }); }
     } else if (message.type === "ping") {
       send({ type: "pong", id });
     }
@@ -66,7 +75,7 @@
     socket.onopen = () => {
       open = true;
       H.log("bridge connected");
-      send({ type: "hello", version: VERSION });
+      send({ type: "hello", role: "uxp", version: VERSION });
     };
     socket.onmessage = (event) => {
       let message;

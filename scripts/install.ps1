@@ -1,12 +1,14 @@
 # Builds and installs Kai-FXBar:
 #  1. the UXP plugin (.ccx) into Premiere, through Adobe's Unified Plugin Installer Agent;
-#  2. Kai-FXBar Helper (Ctrl+Space popup) into %LOCALAPPDATA%\Kai-FXBar, started now and at Windows sign-in
+#  2. Kai-FXBar Companion (headless CEP extension, ExtendScript reads) into %APPDATA%\Adobe\CEP\extensions;
+#     Premiere loads it at its next start (needs PlayerDebugMode=1 for unsigned CEP extensions);
+#  3. Kai-FXBar Helper (Ctrl+Space popup) into %LOCALAPPDATA%\Kai-FXBar, started now and at Windows sign-in
 #     (shortcut in the Startup folder; delete it to stop auto-start).
 # Premiere loads a new plugin version after a restart.
-param([switch]$PluginOnly, [switch]$HelperOnly)
+param([switch]$PluginOnly, [switch]$HelperOnly, [switch]$CepOnly)
 $ErrorActionPreference = 'Stop'
 
-if (-not $HelperOnly) {
+if (-not $HelperOnly -and -not $CepOnly) {
   $ccx = (& (Join-Path $PSScriptRoot 'build.ps1') | Select-Object -Last 1)
   $upia = 'C:\Program Files\Common Files\Adobe\Adobe Desktop Common\RemoteComponents\UPI\UnifiedPluginInstallerAgent\UnifiedPluginInstallerAgent.exe'
   if (-not (Test-Path $upia)) { throw "Unified Plugin Installer Agent not found: $upia" }
@@ -19,7 +21,15 @@ if (-not $HelperOnly) {
   else { throw 'com.kai.fxbar is not listed in premierepro.json' }
 }
 
-if (-not $PluginOnly) {
+if (-not $HelperOnly -and -not $PluginOnly -or $CepOnly) {
+  $cepSrc = Join-Path $PSScriptRoot '..\cep'
+  $cepDst = Join-Path $env:APPDATA 'Adobe\CEP\extensions\com.kai.fxbar.cep'
+  if (Test-Path $cepDst) { Remove-Item $cepDst -Recurse -Force }
+  Copy-Item $cepSrc $cepDst -Recurse
+  Write-Host "Companion: $cepDst (restart Premiere to load it)"
+}
+
+if (-not $PluginOnly -and -not $CepOnly) {
   $built = (& (Join-Path $PSScriptRoot 'build-helper.ps1') | Select-Object -Last 1)
   $target = Join-Path $env:LOCALAPPDATA 'Kai-FXBar'
   New-Item -ItemType Directory -Force $target | Out-Null

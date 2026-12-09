@@ -23,17 +23,18 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
       getStartTime: async () => time(start), getEndTime: async () => time(end),
       getName: async () => item.name,
       getComponentChain: async () => chain,
-      hasVideoTransition: async (pos) => !!(opts.has && opts.has[pos]),
-      createAddVideoTransitionAction: (tr, o) => ({ type: "transition", clip: item, atStart: o.atStart, tr })
+      createAddVideoTransitionAction: (tr, o) => ({ type: "transition", clip: item, atStart: o.atStart, duration: o.duration, tr }),
+      createRemoveVideoTransitionAction: (pos) => ({ type: "remove", clip: item, pos })
     };
     return item;
   }
   const ppro = {
-    Constants: { MediaType: { VIDEO, AUDIO }, TransitionPosition: { START: 0, END: 1 }, TrackItemType: { CLIP: 1 } },
+    Constants: { MediaType: { VIDEO, AUDIO }, TransitionPosition: { START: 1, END: 2 }, TrackItemType: { CLIP: 1 } },
     VideoFilterFactory: { getMatchNames: async () => ["AE.ADBE Gaussian Blur 2"], getDisplayNames: async () => ["Gaussian Blur"], createComponent: async (m) => ({ m }) },
     AudioFilterFactory: { getDisplayNames: async () => ["DeNoise"], createComponentByDisplayName: async (n, item) => ({ n, item }) },
     TransitionFactory: { getVideoTransitionMatchNames: async () => ["ADBE Cross Dissolve New"], createVideoTransition: async (m) => ({ m }) },
-    AddTransitionOptions() { const o = { atStart: null, setApplyToStart(v) { o.atStart = v; return o; } }; return o; },
+    AddTransitionOptions() { const o = { atStart: null, duration: null, setApplyToStart(v) { o.atStart = v; return o; }, setDuration(d) { o.duration = d.ticks; return o; } }; return o; },
+    TickTime: { createWithTicks: (ticks) => ({ ticks }) },
     Project: { getActiveProject: async () => project }
   };
   const sequence = {
@@ -95,9 +96,11 @@ test("no selection for an effect is a user error", async () => {
 test("transition on selected clips: both edges, shared cut once, existing skipped", async () => {
   const world = makeWorld();
   const a = world.clip("video", 0, 0, 2 * T, { name: "A" });
-  const b = world.clip("video", 0, 2 * T, 4 * T, { name: "B", has: { 1: true } }); // B already has END transition
+  const b = world.clip("video", 0, 2 * T, 4 * T, { name: "B" });
   const w = makeWorld({ selected: [a, b] });
-  const res = await w.H.apply({ kind: "vtr", name: "Cross Dissolve", matchName: "ADBE Cross Dissolve New" });
+  // The companion reports a transition already sitting on B's end (4 s).
+  const existing = [{ track: 0, start: 4 * T - 10 * FRAME, end: 4 * T + 10 * FRAME }];
+  const res = await w.H.apply({ kind: "vtr", name: "Cross Dissolve", matchName: "ADBE Cross Dissolve New" }, { existing });
   const edges = w.log.actions.map((x) => x.clip.name + (x.atStart ? ":start" : ":end"));
   assert.deepEqual([...edges], ["A:start", "A:end"]);
   assert.equal(res.count, 2);
@@ -138,4 +141,31 @@ test("core: search, apply by key, recents and favourites persist", async () => {
   const bad = await w.C.applyKey("afx:DeNoise");
   assert.equal(bad.ok, false);
   assert.match(bad.message, /clip tiếng/);
+});
+
+test("transition with nothing selected asks for the edit-point flow when the popup can do it", async () => {
+  const world = makeWorld();
+  const a = world.clip("video", 0, 0, 2 * T);
+  const w = makeWorld({ selected: [], playhead: 2 * T, tracks: [[a]] });
+  await assert.rejects(w.H.apply({ kind: "vtr", name: "X", matchName: "x" }, { editPoint: true }), (e) => e instanceof w.H.NeedEditPoint);
+  const res = await w.C.applyKey("vtr:ADBE Cross Dissolve New", { editPoint: true }).catch((e) => e);
+  assert.equal(res.ok, false);
+});
+
+test("replace swaps the default transition at the cut, keeping its duration, in one transaction", async () => {
+  const world = makeWorld();
+  const a = world.clip("video", 1, 0, 2 * T, { name: "A" });
+  const b = world.clip("video", 1, 2 * T, 4 * T, { name: "B" });
+  const c = world.clip("video", 1, 5 * T, 8 * T, { name: "C" }); // after a gap: single-sided at its start
+  const w = makeWorld({ tracks: [[], [a, b, c]] });
+  const spans = [
+    { track: 1, start: 2 * T - 12 * FRAME, end: 2 * T + 13 * FRAME },
+    { track: 1, start: 5 * T, end: 5 * T + 25 * FRAME }
+  ];
+  const res = await w.H.replaceTransitions({ kind: "vtr", name: "Cross Dissolve", matchName: "ADBE Cross Dissolve New" }, spans);
+  assert.equal(res.mode, "editpoint");
+  assert.equal(res.count, 2);
+  assert.equal(w.log.labels.length, 1);
+  const summary = w.log.actions.map((x) => x.type + ":" + x.clip.name + ":" + (x.type === "remove" ? x.pos : (x.atStart ? "start" : "end") + ":" + x.duration));
+  assert.deepEqual([...summary], ["remove:A:2", "transition:A:end:" + 25 * FRAME, "remove:C:1", "transition:C:start:" + 25 * FRAME]);
 });
