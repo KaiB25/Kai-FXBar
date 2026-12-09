@@ -5,7 +5,7 @@
   const C = root.KaiCore;
   const H = root.KaiHost;
   const URL = "ws://127.0.0.1:47321/kai-fxbar";
-  const VERSION = "0.4.0";
+  const VERSION = "0.5.0";
   
   let socket = null;
   let open = false;
@@ -23,7 +23,7 @@
       name: r.item.name,
       kind: r.item.kind,
       section: r.section,
-      sub: r.item.duplicate ? r.item.matchName : "",
+      sub: r.item.kind === "preset" ? (r.item.sub || "") : r.item.duplicate ? r.item.matchName : "",
       favorite: r.favorite,
       hidden: r.hidden
     }));
@@ -47,12 +47,18 @@
       try { await C.reload(); } catch (_) {}
       const count = C.counts();
       send({ type: "reloaded", id, message: count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition" });
+    } else if (message.type === "config") {
+      if (message.presetsPath) C.setPresetsPath(message.presetsPath).catch(() => {});
+      if (typeof message.colorScale === "number") H.setColorScale(message.colorScale);
     } else if (message.type === "diagnose") {
       const report = await H.diagnose(C.items);
       send({ type: "diagnosed", id, report });
     } else if (message.type === "debugTrack") {
       try { send({ type: "debugTrack", id, data: await H.debugTrack(Number(message.track) || 0) }); }
       catch (error) { send({ type: "debugTrack", id, error: String(error && error.stack || error) }); }
+    } else if (message.type === "paramProbe") {
+      try { send({ type: "paramProbe", id, data: await H.paramProbe(4) }); }
+      catch (error) { send({ type: "paramProbe", id, error: String(error && error.stack || error) }); }
     } else if (message.type === "ping") {
       send({ type: "pong", id });
     }

@@ -118,7 +118,7 @@
   // Grouped list for the popup grid: [{ item, score, favorite, hidden, section }] in display order.
   // Transitions come first, then video effects, then audio effects; inside a kind, folders are ordered by
   // their best match (alphabetically when browsing). With an empty query, favourites and recents lead.
-  const KIND_RANK = { vtr: 0, vfx: 1, afx: 2, preset: 3 };
+  const KIND_RANK = { vtr: 0, preset: 1, vfx: 2, afx: 3 };
   const KIND_TITLE = { vtr: "Transition", vfx: "Video", afx: "Audio", preset: "Preset" };
 
   function browse(items, rawQuery, state, options) {

@@ -83,8 +83,8 @@ namespace KaiFXBar
     // ---------------------------------------------------------------- Popup window
     class Popup : Form
     {
-        static readonly string[] Filters = { "", "vtr", "vfx", "afx" };
-        static readonly string[] FilterNames = { "Tất cả", "Transition", "Video FX", "Audio FX" };
+        static readonly string[] Filters = { "", "vtr", "preset", "vfx", "afx" };
+        static readonly string[] FilterNames = { "Tất cả", "Transition", "Preset", "Video FX", "Audio FX" };
         static readonly Color Accent = Color.FromArgb(10, 132, 255);
         static readonly Color ErrorColor = Color.FromArgb(255, 125, 115);
         static readonly Color OkColor = Color.FromArgb(120, 225, 160);
@@ -115,6 +115,10 @@ namespace KaiFXBar
 
         public Action<string> OnAppliedOk;
         public Action<string, string, string, IntPtr> ApplyRequested;   // key, kind, name, Premiere window
+        public Action<IntPtr> Opening;                                   // popup about to show (Premiere window)
+        readonly Timer outsideTimer = new Timer { Interval = 40 };
+        bool mouseWasDown = true;
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
 
         public Popup(Bridge bridge)
         {
@@ -131,7 +135,15 @@ namespace KaiFXBar
             if (!string.IsNullOrEmpty(env)) glassMode = env;
             ApplyScale(1f);
             caretTimer.Tick += delegate { caretOn = !caretOn; Invalidate(Rectangle.Ceiling(SearchRect())); };
-            Deactivate += delegate { if (Visible) HideAndReturn(false); };
+            // A click anywhere outside the popup closes it (the click still reaches the app below).
+            outsideTimer.Tick += delegate
+            {
+                if (!Visible) { outsideTimer.Stop(); return; }
+                bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
+                if (down && !mouseWasDown && !Bounds.Contains(Cursor.Position)) HideAndReturn(false);
+                mouseWasDown = down;
+            };
+            Deactivate += delegate { if (Visible && !previewMode) HideAndReturn(false); };
             MouseWheel += OnWheel;
         }
 
@@ -151,21 +163,22 @@ namespace KaiFXBar
             glassMode = Glass.Apply(Handle, glassMode);
         }
 
-        const float Radius = 22f;
+        const float Radius = 16f;
+        const int Columns = 3;
 
         void ApplyScale(float scale)
         {
             s = scale;
-            Size = new Size((int)(780 * s), (int)(560 * s));
+            Size = new Size((int)(546 * s), (int)(392 * s));
             using (var path = Glass.Round(new RectangleF(0, 0, Width, Height), Radius * s)) Region = new Region(path);
             string family = FontExists("Segoe UI Variable Display") ? "Segoe UI Variable Display" : "Segoe UI";
             string text = FontExists("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
-            fontQuery = new Font(family, 16f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontChip = new Font(text, 12.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontSection = new Font(family, 12f * s, FontStyle.Bold, GraphicsUnit.Pixel);
-            fontTile = new Font(text, 13f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontSub = new Font(text, 10.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
-            fontStatus = new Font(text, 12f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontQuery = new Font(family, 14f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontChip = new Font(text, 11f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontSection = new Font(family, 10f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+            fontTile = new Font(text, 11.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontSub = new Font(text, 9f * s, FontStyle.Regular, GraphicsUnit.Pixel);
+            fontStatus = new Font(text, 10.5f * s, FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         static bool FontExists(string name)
@@ -174,22 +187,24 @@ namespace KaiFXBar
         }
 
         // ------------------------------------------------------------ geometry
-        float Pad { get { return 16 * s; } }
-        RectangleF SearchRect() { return new RectangleF(Pad, Pad, Width - 2 * Pad, 46 * s); }
-        float ChipsTop { get { return Pad + 46 * s + 12 * s; } }
+        float Pad { get { return 10 * s; } }
+        float SearchH { get { return 34 * s; } }
+        float ChipH { get { return 21 * s; } }
+        RectangleF SearchRect() { return new RectangleF(Pad, Pad, Width - 2 * Pad, SearchH); }
+        float ChipsTop { get { return Pad + SearchH + 7 * s; } }
         RectangleF ContentRect()
         {
-            float top = ChipsTop + 28 * s + 10 * s;
-            return new RectangleF(Pad, top, Width - 2 * Pad, Height - top - 38 * s);
+            float top = ChipsTop + ChipH + 6 * s;
+            return new RectangleF(Pad, top, Width - 2 * Pad, Height - top - 26 * s);
         }
-        RectangleF StatusRect() { return new RectangleF(Pad, Height - 34 * s, Width - 2 * Pad, 26 * s); }
+        RectangleF StatusRect() { return new RectangleF(Pad + 2 * s, Height - 24 * s, Width - 2 * Pad - 4 * s, 20 * s); }
 
         void Relayout()
         {
             var content = ContentRect();
-            int columns = 4;
-            float gap = 8 * s, tileH = 52 * s, headerH = 30 * s;
-            float tileW = (content.Width - 10 * s - gap * (columns - 1)) / columns;
+            int columns = Columns;
+            float gap = 5 * s, tileH = 34 * s, headerH = 20 * s;
+            float tileW = (content.Width - 7 * s - gap * (columns - 1)) / columns;
             sections.Clear();
             float y = 0;
             int col = 0;
@@ -200,7 +215,7 @@ namespace KaiFXBar
                 {
                     if (current != null && col != 0) { y += tileH + gap; col = 0; }
                     current = row.Section;
-                    y += sections.Count > 0 ? 6 * s : 0;
+                    y += sections.Count > 0 ? 3 * s : 0;
                     sections.Add(new SectionBlock { Title = current, Y = y });
                     y += headerH;
                 }
@@ -228,7 +243,7 @@ namespace KaiFXBar
             var r = rows[index].Rect;
             float top = r.Top;
             // keep the section title visible for the first row of a section
-            foreach (var section in sections) if (section.Y + 30 * s >= r.Top - 1 && section.Y <= r.Top) top = section.Y;
+            foreach (var section in sections) if (section.Y + 20 * s >= r.Top - 1 && section.Y <= r.Top) top = section.Y;
             if (top < scroll) scroll = top;
             else if (r.Bottom > scroll + view.Height) scroll = r.Bottom - view.Height + 2 * s;
             ClampScroll();
@@ -248,8 +263,8 @@ namespace KaiFXBar
             float scale = 1f;
             try { uint dpi = Glass.GetDpiForWindow(returnTo != IntPtr.Zero ? returnTo : Handle); if (dpi > 0) scale = dpi / 96f; } catch { }
             if (Math.Abs(scale - s) > 0.01f) ApplyScale(scale);
-            var area = screen.WorkingArea;
-            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + Math.Max(0, (area.Height - Height) / 3));
+            Location = PlaceNear(Cursor.Position, Screen.FromPoint(Cursor.Position).WorkingArea);
+            if (Opening != null) Opening(returnTo);
             query = "";
             selectAll = false;
             scroll = 0;
@@ -260,13 +275,35 @@ namespace KaiFXBar
             Activate();
             caretOn = true;
             caretTimer.Start();
+            mouseWasDown = true;
+            outsideTimer.Start();
             Search();
             Invalidate();
+        }
+
+        // Beside the pointer (the clip / edit point the user just clicked): above it when there is room,
+        // otherwise below, left edge a little left of the pointer; never over the pointer row itself.
+        Point PlaceNear(Point anchor, Rectangle area)
+        {
+            int gap = (int)(18 * s);
+            int x = anchor.X - (int)(40 * s);
+            int y = anchor.Y - gap - Height;
+            if (y < area.Top) y = anchor.Y + gap;
+            if (y + Height > area.Bottom)
+            {
+                // Not enough room above or below: put it beside the pointer instead.
+                y = Math.Max(area.Top, Math.Min(area.Bottom - Height, anchor.Y - Height / 2));
+                x = anchor.X + gap;
+                if (x + Width > area.Right) x = anchor.X - gap - Width;
+            }
+            x = Math.Max(area.Left, Math.Min(area.Right - Width, x));
+            return new Point(x, y);
         }
 
         void HideAndReturn(bool refocus)
         {
             caretTimer.Stop();
+            outsideTimer.Stop();
             Hide();
             if (refocus && returnTo != IntPtr.Zero) Native.ForceForeground(returnTo);
         }
@@ -336,6 +373,8 @@ namespace KaiFXBar
                 Native.ForceForeground(Handle);
                 Activate();
                 caretTimer.Start();
+                mouseWasDown = true;
+                outsideTimer.Start();
             }
             SetStatus(message, true);
         }
@@ -572,7 +611,7 @@ namespace KaiFXBar
             using (var tint = new LinearGradientBrush(all, Color.FromArgb(92, 34, 36, 46), Color.FromArgb(128, 12, 13, 18), 90f))
                 g.FillRectangle(tint, all);
             // Specular light from the top edge.
-            var sheen = new RectangleF(0, 0, Width, 150 * s);
+            var sheen = new RectangleF(0, 0, Width, 100 * s);
             using (var light = new LinearGradientBrush(sheen, Color.FromArgb(42, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
                 g.FillRectangle(light, sheen);
             // Soft refraction glow in the lower corner (liquid look).
@@ -614,52 +653,52 @@ namespace KaiFXBar
             var r = SearchRect();
             GlassCapsule(g, r, r.Height / 2, 22, 90, 18);
             // magnifier
-            float cx = r.X + 22 * s, cy = r.Y + r.Height / 2;
+            float cx = r.X + 17 * s, cy = r.Y + r.Height / 2;
             using (var pen = new Pen(Color.FromArgb(200, 255, 255, 255), 1.8f * s))
             {
-                g.DrawEllipse(pen, cx - 7 * s, cy - 7 * s, 11 * s, 11 * s);
-                g.DrawLine(pen, cx + 3 * s, cy + 3 * s, cx + 7.5f * s, cy + 7.5f * s);
+                g.DrawEllipse(pen, cx - 6 * s, cy - 6 * s, 9.5f * s, 9.5f * s);
+                g.DrawLine(pen, cx + 2.5f * s, cy + 2.5f * s, cx + 6.5f * s, cy + 6.5f * s);
             }
-            float textX = r.X + 42 * s;
+            float textX = r.X + 32 * s;
             var format = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
-            var textRect = new RectangleF(textX, r.Y, r.Width - 42 * s - 110 * s, r.Height);
+            var textRect = new RectangleF(textX, r.Y, r.Width - 32 * s - 70 * s, r.Height);
             if (query.Length == 0)
             {
                 using (var brush = new SolidBrush(Color.FromArgb(105, 255, 255, 255)))
-                    g.DrawString("Tìm transition, effect…   (w s · t: v: a:)", fontQuery, brush, textRect, format);
+                    g.DrawString("Tìm transition, preset, effect…", fontQuery, brush, textRect, format);
             }
             else
             {
                 SizeF size = g.MeasureString(query, fontQuery, PointF.Empty, StringFormat.GenericTypographic);
                 if (selectAll)
                     using (var sel = new SolidBrush(Color.FromArgb(110, Accent)))
-                        g.FillRectangle(sel, textX - 1, cy - 11 * s, size.Width + 2, 22 * s);
+                        g.FillRectangle(sel, textX - 1, cy - 9 * s, size.Width + 2, 18 * s);
                 using (var brush = new SolidBrush(Color.FromArgb(245, 255, 255, 255)))
                     g.DrawString(query, fontQuery, brush, new PointF(textX, cy - fontQuery.Height / 2f), StringFormat.GenericTypographic);
                 if (caretOn && !selectAll)
                     using (var caret = new SolidBrush(Accent))
-                        g.FillRectangle(caret, textX + size.Width + 1.5f * s, cy - 10 * s, 2f * s, 20 * s);
+                        g.FillRectangle(caret, textX + size.Width + 1.5f * s, cy - 8 * s, 1.6f * s, 16 * s);
             }
             if (query.Length == 0 && caretOn)
                 using (var caret = new SolidBrush(Accent))
-                    g.FillRectangle(caret, textX - 3 * s, cy - 10 * s, 2f * s, 20 * s);
+                    g.FillRectangle(caret, textX - 3 * s, cy - 8 * s, 1.6f * s, 16 * s);
             // result count on the right
             string count = rows.Count > 0 ? rows.Count + " mục" : "";
             using (var brush = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
             {
                 var right = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center };
-                g.DrawString(count, fontChip, brush, new RectangleF(r.Right - 120 * s, r.Y, 104 * s, r.Height), right);
+                g.DrawString(count, fontChip, brush, new RectangleF(r.Right - 80 * s, r.Y, 68 * s, r.Height), right);
             }
         }
 
         void PaintChips(Graphics g)
         {
             chipRects.Clear();
-            float x = Pad, top = ChipsTop, h = 28 * s;
+            float x = Pad, top = ChipsTop, h = ChipH;
             for (int i = 0; i < FilterNames.Length; i++)
             {
                 SizeF size = g.MeasureString(FilterNames[i], fontChip);
-                var r = new RectangleF(x, top, size.Width + 22 * s, h);
+                var r = new RectangleF(x, top, size.Width + 14 * s, h);
                 chipRects.Add(r);
                 bool on = i == filter;
                 if (on) GlassCapsule(g, r, h / 2, 46, 120, 30);
@@ -669,11 +708,11 @@ namespace KaiFXBar
                     var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
                     g.DrawString(FilterNames[i], fontChip, brush, r, center);
                 }
-                x = r.Right + 6 * s;
+                x = r.Right + 4 * s;
             }
-            string label = showHidden ? "⊘ Đang hiện mục ẩn" : "⊘ Mục ẩn";
+            string label = showHidden ? "⊘ Hiện ẩn" : "⊘";
             SizeF hs = g.MeasureString(label, fontChip);
-            hiddenChip = new RectangleF(Width - Pad - hs.Width - 22 * s, top, hs.Width + 22 * s, h);
+            hiddenChip = new RectangleF(Width - Pad - hs.Width - 14 * s, top, hs.Width + 14 * s, h);
             if (showHidden) GlassCapsule(g, hiddenChip, h / 2, 40, 110, 30);
             using (var brush = new SolidBrush(Color.FromArgb(showHidden ? 240 : 110, 255, 255, 255)))
             {
@@ -686,6 +725,7 @@ namespace KaiFXBar
         {
             if (kind == "vtr") return Color.FromArgb(255, 196, 82);
             if (kind == "afx") return Color.FromArgb(110, 222, 150);
+            if (kind == "preset") return Color.FromArgb(200, 150, 255);
             return Color.FromArgb(120, 178, 255);
         }
 
@@ -705,8 +745,8 @@ namespace KaiFXBar
             }
             foreach (var section in sections)
             {
-                if (section.Y + 30 * s < scroll || section.Y > scroll + view.Height) continue;
-                var r = new RectangleF(2 * s, section.Y, view.Width - 14 * s, 28 * s);
+                if (section.Y + 20 * s < scroll || section.Y > scroll + view.Height) continue;
+                var r = new RectangleF(2 * s, section.Y, view.Width - 10 * s, 19 * s);
                 string title = section.Title.ToUpperInvariant();
                 using (var brush = new SolidBrush(Color.FromArgb(190, 255, 255, 255)))
                     g.DrawString(title, fontSection, brush, r, center);
@@ -714,7 +754,7 @@ namespace KaiFXBar
                 using (var brush = new SolidBrush(Color.FromArgb(95, 255, 255, 255)))
                     g.DrawString(section.Count.ToString(), fontSub, brush, new RectangleF(r.X + ts.Width + 4 * s, r.Y, 60 * s, r.Height), center);
                 using (var pen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f))
-                    g.DrawLine(pen, r.X + ts.Width + 34 * s, r.Y + r.Height / 2, r.Right, r.Y + r.Height / 2);
+                    g.DrawLine(pen, r.X + ts.Width + 26 * s, r.Y + r.Height / 2, r.Right, r.Y + r.Height / 2);
             }
             for (int i = 0; i < rows.Count; i++)
             {
@@ -722,7 +762,7 @@ namespace KaiFXBar
                 var r = row.Rect;
                 if (r.Bottom < scroll || r.Top > scroll + view.Height) continue;
                 bool isSelected = i == selected, isHover = i == hover;
-                using (var path = Glass.Round(r, 14 * s))
+                using (var path = Glass.Round(r, 10 * s))
                 {
                     if (isSelected)
                     {
@@ -740,34 +780,34 @@ namespace KaiFXBar
                 }
                 // kind dot
                 using (var dot = new SolidBrush(KindColor(row.Kind)))
-                    g.FillEllipse(dot, r.X + 11 * s, r.Y + r.Height / 2 - 4 * s, 8 * s, 8 * s);
+                    g.FillEllipse(dot, r.X + 8 * s, r.Y + r.Height / 2 - 3 * s, 6 * s, 6 * s);
                 int alpha = row.Hidden ? 110 : 240;
-                float textX = r.X + 26 * s, textW = r.Width - 26 * s - (row.Favorite ? 22 * s : 10 * s);
+                float textX = r.X + 19 * s, textW = r.Width - 19 * s - (row.Favorite ? 16 * s : 6 * s);
                 var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
                 if (string.IsNullOrEmpty(row.Sub))
                 {
                     using (var brush = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 3 * s, textW, r.Height - 6 * s), fmt);
+                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 1 * s, textW, r.Height - 2 * s), fmt);
                 }
                 else
                 {
                     var one = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
                     using (var brush = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255)))
-                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 8 * s, textW, 18 * s), one);
+                        g.DrawString(row.Name, fontTile, brush, new RectangleF(textX, r.Y + 3 * s, textW, 15 * s), one);
                     using (var brush = new SolidBrush(Color.FromArgb(120, 255, 255, 255)))
-                        g.DrawString(row.Sub, fontSub, brush, new RectangleF(textX, r.Y + 28 * s, textW, 16 * s), one);
+                        g.DrawString(row.Sub, fontSub, brush, new RectangleF(textX, r.Y + 18 * s, textW, 13 * s), one);
                 }
                 if (row.Favorite)
                     using (var star = new SolidBrush(Color.FromArgb(255, 214, 90)))
-                        g.DrawString("★", fontChip, star, new PointF(r.Right - 20 * s, r.Y + 5 * s));
+                        g.DrawString("★", fontSub, star, new PointF(r.Right - 14 * s, r.Y + 3 * s));
             }
             g.Restore(state);
             // scroll indicator
             if (contentHeight > view.Height)
             {
-                float h = Math.Max(30 * s, view.Height * view.Height / contentHeight);
+                float h = Math.Max(24 * s, view.Height * view.Height / contentHeight);
                 float y = view.Y + (view.Height - h) * (scroll / (contentHeight - view.Height));
-                using (var path = Glass.Round(new RectangleF(view.Right - 5 * s, y, 4 * s, h), 2 * s))
+                using (var path = Glass.Round(new RectangleF(view.Right - 3.5f * s, y, 3 * s, h), 1.5f * s))
                 using (var brush = new SolidBrush(Color.FromArgb(70, 255, 255, 255)))
                     g.FillPath(brush, path);
             }
@@ -777,16 +817,16 @@ namespace KaiFXBar
         {
             var r = StatusRect();
             using (var pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f))
-                g.DrawLine(pen, r.X, r.Y - 4 * s, r.Right, r.Y - 4 * s);
+                g.DrawLine(pen, r.X, r.Y - 2 * s, r.Right, r.Y - 2 * s);
             var left = new StringFormat(StringFormatFlags.NoWrap) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
-            string hints = "↵ áp   Tab nhóm   Alt+F ★   Alt+H ẩn   Esc đóng";
+            string hints = "↵ áp · Tab nhóm · Alt+F ★ · Esc";
             SizeF hs = g.MeasureString(hints, fontStatus);
             using (var brush = new SolidBrush(Color.FromArgb(95, 255, 255, 255)))
                 g.DrawString(hints, fontStatus, brush, new RectangleF(r.Right - hs.Width, r.Y, hs.Width, r.Height), left);
             string text = status;
             if (text.Length == 0 && selected >= 0 && selected < rows.Count) text = rows[selected].Section + "  ›  " + rows[selected].Name;
             using (var brush = new SolidBrush(status.Length == 0 ? Color.FromArgb(150, 255, 255, 255) : statusColor))
-                g.DrawString(text, fontStatus, brush, new RectangleF(r.X, r.Y, r.Width - hs.Width - 16 * s, r.Height), left);
+                g.DrawString(text, fontStatus, brush, new RectangleF(r.X, r.Y, r.Width - hs.Width - 10 * s, r.Height), left);
         }
 
         // ------------------------------------------------------------ preview (dev): fake data, screenshot
@@ -801,8 +841,12 @@ namespace KaiFXBar
             Invalidate();
         }
 
+        bool previewMode;
+
         public void ShowForPreview()
         {
+            previewMode = true;
+            TopMost = true;
             var area = Screen.PrimaryScreen.WorkingArea;
             float scale = 1f;
             Show();

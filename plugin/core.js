@@ -43,12 +43,56 @@
     } catch (_) {}
   };
 
-  core.reload = async function () {
-    const items = await H.loadCatalog();
-    core.items = items;
-    core.byKey = new Map(items.map((item) => [item.key, item]));
+  core.baseItems = [];
+  core.presetItems = [];
+  core.presetsPath = "";
+
+  function publish() {
+    core.items = core.baseItems.concat(core.presetItems);
+    core.byKey = new Map(core.items.map((item) => [item.key, item]));
     emit({ type: "catalog" });
-    return items;
+  }
+
+  core.reload = async function () {
+    core.baseItems = await H.loadCatalog();
+    if (core.presetsPath) await core.loadPresets(core.presetsPath);
+    publish();
+    return core.items;
+  };
+
+  // Video presets from Premiere's preset file (path sent by Kai-FXBar Helper). Audio presets are
+  // listed by Premiere with opaque processor state that UXP cannot set, so they are left out.
+  core.loadPresets = async function (path) {
+    try {
+      const list = await H.loadPresetFile(path);
+      const seen = new Map();
+      core.presetItems = list.filter((preset) => preset.kind === "video").map((preset) => {
+        const base = "preset:" + preset.bin + "/" + preset.name;
+        const n = (seen.get(base) || 0) + 1;
+        seen.set(base, n);
+        const effects = preset.effects.map((e) => e.displayName || e.matchName).filter(Boolean);
+        return {
+          key: n > 1 ? base + "#" + n : base,
+          kind: "preset",
+          name: preset.name,
+          group: preset.bin,
+          matchName: "",
+          sub: preset.description || [...new Set(effects)].join(", "),
+          alias: [...new Set(effects)].join(" "),
+          preset
+        };
+      });
+    } catch (error) {
+      H.log("presets FAILED", path, String(error && error.stack || error));
+      core.presetItems = [];
+    }
+  };
+
+  core.setPresetsPath = async function (path) {
+    if (!path) return;
+    core.presetsPath = path;
+    await core.loadPresets(path);
+    if (core.baseItems.length) publish();
   };
 
   core.counts = function () {
@@ -83,6 +127,13 @@
   };
 
   core.describe = function (item, outcome) {
+    if (item.kind === "preset") {
+      let text = "✓ " + item.name + " → " + outcome.count + " clip";
+      if (outcome.keys) text += " · " + outcome.keys + " keyframe";
+      if (outcome.missing && outcome.missing.length) text += " · thiếu: " + outcome.missing.join(", ");
+      if (outcome.paramSkipped) text += " · bỏ qua " + outcome.paramSkipped + " tham số";
+      return text;
+    }
     if (item.kind === "vtr") {
       const where = outcome.mode === "playhead" ? " điểm cắt dưới playhead" : outcome.mode === "editpoint" ? " điểm cắt đã chọn" : " đầu clip";
       return "✓ " + item.name + ": " + outcome.count + where;

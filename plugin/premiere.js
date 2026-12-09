@@ -356,7 +356,183 @@
     return out;
   }
 
+  // Dev, read only: first clips whose components carry keyframes or colours, with their timing.
+  async function paramProbe(limit) {
+    const { sequence } = await context();
+    const out = [];
+    const trackCount = await sequence.getVideoTrackCount();
+    for (let t = 0; t < trackCount && out.length < (limit || 3); t++) {
+      const track = await sequence.getVideoTrack(t);
+      const clips = Array.from(await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false) || []);
+      for (const item of clips) {
+        if (out.length >= (limit || 3)) break;
+        const chain = await item.getComponentChain();
+        const info = { track: t, name: await item.getName(), start: ticksOf(await item.getStartTime()), end: ticksOf(await item.getEndTime()), params: [] };
+        try { info.inPoint = ticksOf(await item.getInPoint()); info.outPoint = ticksOf(await item.getOutPoint()); } catch (e) { info.inErr = String(e); }
+        for (let c = 0; c < chain.getComponentCount(); c++) {
+          const comp = chain.getComponentAtIndex(c);
+          const match = await comp.getMatchName();
+          for (let i = 0; i < comp.getParamCount(); i++) {
+            const param = comp.getParam(i);
+            let varying = false;
+            try { varying = param.isTimeVarying(); } catch (_) {}
+            let start = null;
+            try { const k = await param.getStartValue(); start = k && k.value ? k.value.value : null; } catch (_) {}
+            const isColor = start && typeof start === "object" && ("red" in start || "r" in start);
+            if (!varying && !isColor) continue;
+            const entry = { comp: match, index: i, name: param.displayName, varying };
+            try { entry.start = JSON.parse(JSON.stringify(start)); if (start && typeof start === "object") entry.startKeys = Object.keys(start).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(start))); } catch (_) {}
+            try { entry.keys = (param.getKeyframeListAsTickTimes() || []).slice(0, 4).map(ticksOf); } catch (e) { entry.keysErr = String(e); }
+            info.params.push(entry);
+          }
+        }
+        if (info.params.length) out.push(info);
+      }
+    }
+    return out;
+  }
+
+  // ---------- presets ----------
+  // Colour channel scale for ppro.Color (calibrated live; presets store 0..255).
+  let COLOR_SCALE = 1;
+
+  async function loadPresetFile(path) {
+    const fs = require("fs");
+    let text;
+    try { text = fs.readFileSync("file:/" + path.replace(/\\/g, "/"), { encoding: "utf-8" }); }
+    catch (error) {
+      const entry = await uxp.storage.localFileSystem.getEntryWithUrl("file:/" + path.replace(/\\/g, "/"));
+      text = await entry.read();
+    }
+    const list = root.KaiPresets.parsePresets(text);
+    log("presets", list.length, "from", path);
+    return list;
+  }
+
+  function presetValue(parsed) {
+    if (parsed.kind === "number" || parsed.kind === "bool") return parsed.value;
+    if (parsed.kind === "point") return new ppro.PointF(parsed.x, parsed.y);
+    if (parsed.kind === "color") return new ppro.Color(parsed.r * COLOR_SCALE, parsed.g * COLOR_SCALE, parsed.b * COLOR_SCALE, parsed.a * COLOR_SCALE);
+    throw new Error("unsupported value " + parsed.raw);
+  }
+
+  function findParam(component, presetParam, used) {
+    const count = component.getParamCount();
+    const byIndex = presetParam.index < count ? component.getParam(presetParam.index) : null;
+    const wanted = presetParam.name;
+    const nameOf = (param) => { try { return String(param.displayName || "").trim(); } catch (_) { return ""; } };
+    if (byIndex && (!wanted || !nameOf(byIndex) || nameOf(byIndex) === wanted)) return byIndex;
+    for (let i = 0; i < count; i++) {
+      if (used.has(i)) continue;
+      const param = component.getParam(i);
+      if (nameOf(param) === wanted) { used.add(i); return param; }
+    }
+    return byIndex;
+  }
+
+  function interpolationFor(code) {
+    const modes = ppro.Constants && ppro.Constants.InterpolationMode;
+    if (!modes) return null;
+    return code === 0 ? modes.LINEAR : modes.BEZIER;
+  }
+
+  // Actions that put one preset effect's values / keyframes on a component.
+  function paramActions(job, report) {
+    const P = root.KaiPresets;
+    const actions = [];
+    const used = new Set();
+    for (const presetParam of job.effect.params) {
+      if (presetParam.arb || presetParam.start == null) { if (presetParam.arb) report.skipped++; continue; }
+      const param = findParam(job.component, presetParam, used);
+      if (!param) { report.skipped++; continue; }
+      try {
+        const wasVarying = !job.appended && typeof param.isTimeVarying === "function" && param.isTimeVarying();
+        if (presetParam.keyframes.length) {
+          const local = [];
+          if (wasVarying) local.push(param.createSetTimeVaryingAction(false));   // replace existing keys
+          local.push(param.createSetTimeVaryingAction(true));
+          for (const key of presetParam.keyframes) {
+            const parsed = P.parseValue(key.v);
+            const keyframe = param.createKeyframe(presetValue(parsed));
+            const ticks = Math.round(job.inPoint + P.keyframeOffset(job.effect, key.t, job.duration));
+            const time = ppro.TickTime.createWithTicks(String(ticks));
+            keyframe.position = time;
+            local.push(param.createAddKeyframeAction(keyframe));
+            const mode = interpolationFor(key.interp);
+            if (mode != null && (parsed.kind === "number" || parsed.kind === "point") && typeof param.createSetInterpolationAtKeyframeAction === "function") {
+              local.push(param.createSetInterpolationAtKeyframeAction(time, mode, false));
+            }
+          }
+          actions.push(...local);
+          report.keys += presetParam.keyframes.length;
+        } else {
+          const value = presetValue(P.parseValue(presetParam.start));
+          const local = [];
+          if (wasVarying) local.push(param.createSetTimeVaryingAction(false));
+          local.push(param.createSetValueAction(param.createKeyframe(value), true));
+          actions.push(...local);
+          report.set++;
+        }
+      } catch (error) {
+        report.skipped++;
+        if (report.errors.length < 6) report.errors.push((presetParam.name || "#" + presetParam.index) + ": " + String(error && error.message || error));
+      }
+    }
+    return actions;
+  }
+
+  async function applyPreset(entry) {
+    const P = root.KaiPresets;
+    const preset = entry.preset;
+    const { project, sequence } = await context();
+    const selected = await selectedItems(sequence);
+    if (!selected.length) throw new UserError("Chưa chọn clip nào trên timeline.");
+    const targets = [];
+    for (const item of selected) if (await mediaKindOf(item) === "video") targets.push(item);
+    if (!targets.length) throw new UserError("Vùng chọn không có clip hình nào.");
+    const available = new Set(Array.from(await ppro.VideoFilterFactory.getMatchNames() || []));
+    const jobs = [];
+    const missing = new Set();
+    for (const item of targets) {
+      const chain = await item.getComponentChain();
+      const inPoint = ticksOf(await item.getInPoint());
+      const duration = ticksOf(await item.getEndTime()) - ticksOf(await item.getStartTime());
+      const intrinsic = new Map();
+      for (let c = 0; c < chain.getComponentCount(); c++) {
+        const component = chain.getComponentAtIndex(c);
+        const matchName = String(await component.getMatchName() || "");
+        if (P.INTRINSIC[matchName] && !intrinsic.has(matchName)) intrinsic.set(matchName, component);
+      }
+      for (const effect of preset.effects) {
+        if (effect.mediaType === P.AUDIO) continue;
+        if (P.INTRINSIC[effect.matchName]) {
+          const component = intrinsic.get(effect.matchName);
+          if (component) jobs.push({ chain, component, appended: false, effect, inPoint, duration });
+          else missing.add(effect.displayName || effect.matchName);
+          continue;
+        }
+        if (!available.has(effect.matchName)) { missing.add(effect.displayName || effect.matchName); continue; }
+        const component = await ppro.VideoFilterFactory.createComponent(effect.matchName);
+        if (!component) { missing.add(effect.displayName || effect.matchName); continue; }
+        jobs.push({ chain, component, appended: true, effect, inPoint, duration });
+      }
+    }
+    if (!jobs.length) throw new UserError("Preset không có effect nào áp được" + (missing.size ? " (thiếu: " + [...missing].join(", ") + ")." : "."));
+    const report = { set: 0, keys: 0, skipped: 0, errors: [] };
+    commit(project, "Kai-FXBar: " + entry.name, () => {
+      const actions = [];
+      for (const job of jobs) {
+        if (job.appended) actions.push(job.chain.createAppendComponentAction(job.component));
+        actions.push(...paramActions(job, report));
+      }
+      return actions;
+    });
+    log("preset", entry.name, "clips", targets.length, "effects", jobs.length, report, "missing", [...missing]);
+    return { count: targets.length, skipped: selected.length - targets.length, effects: jobs.length, missing: [...missing], params: report.set, keys: report.keys, paramSkipped: report.skipped };
+  }
+
   async function apply(entry, options) {
+    if (entry.kind === "preset") return applyPreset(entry);
     if (entry.kind === "vtr") return applyTransition(entry, options);
     return applyEffect(entry);
   }
@@ -436,5 +612,5 @@
     return report;
   }
 
-  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, log, UserError, NeedEditPoint };
+  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, paramProbe, loadPresetFile, setColorScale: (value) => { COLOR_SCALE = value; }, log, UserError, NeedEditPoint };
 })(globalThis);

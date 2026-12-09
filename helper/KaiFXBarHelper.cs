@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.0.0")]
 
 namespace KaiFXBar
 {
@@ -58,12 +58,14 @@ namespace KaiFXBar
                 new[] { "vtr", "Transition · Dissolve", "Additive Dissolve" }, new[] { "vtr", "Transition · Lights & Blurs", "Light Leak" },
                 new[] { "vtr", "Transition · Lights & Blurs", "Zoom Blur" }, new[] { "vtr", "Transition · Lights & Blurs", "Flash" },
                 new[] { "vtr", "Transition · Lights & Blurs", "Cross Zoom" }, new[] { "vtr", "Transition · Lights & Blurs", "Directional Blur" },
+                new[] { "preset", "Preset · Presets", "Kai-ZIn105" }, new[] { "preset", "Preset · Presets", "Kai-Glass Frame" },
                 new[] { "vfx", "Video · Blur & Sharpen", "Gaussian Blur" }, new[] { "vfx", "Video · Blur & Sharpen", "Bokeh Blur" },
                 new[] { "vfx", "Video · Blur & Sharpen", "Camera Blur" }, new[] { "vfx", "Video · Lights & Glows", "Light Leaks" },
                 new[] { "vfx", "Video · Lights & Glows", "Volumetric Rays" }, new[] { "afx", "Audio · Noise Reduction/Restoration", "DeNoise" }
             };
             foreach (var d in data) fake.Add(new Row { Key = d[2], Kind = d[0], Section = d[1], Name = d[2], Sub = "", Favorite = d[2] == "Light Leak" });
             fake[8].Sub = "ADBE Cross Zoom";
+            fake[10].Sub = "Transform"; fake[11].Sub = "Gaussian Blur, Rounded Crop, Stroke, Drop Shadow";
             popup.LoadPreview(fake, query, 5);
             popup.ShowForPreview();
             var timer = new System.Windows.Forms.Timer { Interval = 1200 };
@@ -540,6 +542,45 @@ namespace KaiFXBar
         }
     }
 
+    // Premiere's per-user profile folder: DocumentsAdobePremiere Pro<major>.0Profile-<user>.
+    static class PremiereProfile
+    {
+        public static string Find(IntPtr premiereWindow)
+        {
+            string version = null;
+            try
+            {
+                Process process = null;
+                if (premiereWindow != IntPtr.Zero)
+                {
+                    uint pid;
+                    Native.GetWindowThreadProcessId(premiereWindow, out pid);
+                    process = Process.GetProcessById((int)pid);
+                }
+                if (process == null || !process.ProcessName.StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase))
+                {
+                    var all = Process.GetProcessesByName("Adobe Premiere Pro");
+                    process = all.Length > 0 ? all[0] : null;
+                }
+                if (process != null)
+                    using (process) version = FileVersionInfo.GetVersionInfo(process.MainModule.FileName).FileMajorPart + ".0";
+            }
+            catch { }
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Adobe", "Premiere Pro", version ?? "26.0");
+            if (!Directory.Exists(root)) return null;
+            var profiles = Directory.GetDirectories(root, "Profile-*");
+            return profiles.Length > 0 ? profiles[0] : null;
+        }
+
+        public static string PresetsFile(IntPtr premiereWindow)
+        {
+            string profile = Find(premiereWindow);
+            if (profile == null) return null;
+            string file = Path.Combine(profile, "Effect Presets and Custom Items.prfpset");
+            return File.Exists(file) ? file : null;
+        }
+    }
+
     // A Premiere keyboard shortcut read from the active .kys layout, pressed with SendInput.
     class Shortcut
     {
@@ -569,18 +610,9 @@ namespace KaiFXBar
             var fallback = new Shortcut { Vk = 0x44, Shift = true };   // Shift+D (Premiere default)
             try
             {
-                string version = "26.0";
-                uint pid;
-                Native.GetWindowThreadProcessId(premiereWindow, out pid);
-                try
-                {
-                    using (var process = Process.GetProcessById((int)pid))
-                        version = FileVersionInfo.GetVersionInfo(process.MainModule.FileName).FileMajorPart + ".0";
-                }
-                catch { }
-                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Adobe", "Premiere Pro", version);
-                if (!Directory.Exists(root)) return fallback;
-                foreach (var profile in Directory.GetDirectories(root, "Profile-*"))
+                string found = PremiereProfile.Find(premiereWindow);
+                if (found == null) return fallback;
+                foreach (var profile in new[] { found })
                 {
                     string prefs = Path.Combine(profile, "Adobe Premiere Pro Prefs");
                     if (!File.Exists(prefs)) continue;
@@ -647,7 +679,9 @@ namespace KaiFXBar
             {
                 tray.Text = Truncate("Kai-FXBar: plugin " + (bridge.IsConnected("uxp") ? "✓" : "✗") + " · companion " + (bridge.IsConnected("cep") ? "✓" : "✗"), 63);
                 if (role == "uxp") popup.OnConnection(connected);
+                if (role == "uxp" && connected) SendConfig(IntPtr.Zero);
             }));
+            popup.Opening = premiere => SendConfig(premiere);
             var orchestrator = new Orchestrator(bridge);
             popup.ApplyRequested = (key, kind, name, premiere) => ThreadPool.QueueUserWorkItem(delegate
             {
@@ -675,6 +709,16 @@ namespace KaiFXBar
             hotkey.Pressed = () => invoker.BeginInvoke((Action)(() => popup.Toggle()));
             if (!hotkey.Installed)
                 MessageBox.Show("Không cài được bắt phím Ctrl+Space.", "Kai-FXBar Helper", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        // Tells the plugin where Premiere keeps the effect presets (it re-reads them each time).
+        void SendConfig(IntPtr premiere)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string presets = PremiereProfile.PresetsFile(premiere);
+                if (presets != null) bridge.Send("uxp", new Dictionary<string, object> { { "type", "config" }, { "presetsPath", presets } });
+            });
         }
 
         void OnMessage(string role, Dictionary<string, object> map)
