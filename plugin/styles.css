@@ -172,3 +172,13 @@ body {
 }
 .hint.ok { color: #8fe0a6; }
 .hint.err { color: #ff8a80; }
+
+.button.ghost {
+  background: #3a3a3a;
+  color: #e0e0e0;
+  margin-right: 6px;
+}
+.button.ghost.rec {
+  background: #b13e53;
+  color: #ffffff;
+}

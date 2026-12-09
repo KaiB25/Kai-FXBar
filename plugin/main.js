@@ -162,9 +162,29 @@
     el.className = "hint" + (tone ? " " + tone : "");
   }
 
-  function showHotkey(spec) {
-    const text = spec || "Ctrl+Space";
-    $("hotkey").value = text;
+  let recording = false;
+
+  function setRecording(on) {
+    recording = on;
+    const button = $("hotkey-record");
+    button.textContent = on ? "● Đang ghi…" : "⏺ Ghi phím";
+    button.classList.toggle("rec", on);
+  }
+
+  function startRecording() {
+    if (recording) {
+      if (globalThis.KaiBridge) globalThis.KaiBridge.recordHotkey(false);
+      setRecording(false);
+      hotkeyStatus("Đã huỷ ghi phím.");
+      return;
+    }
+    if (!globalThis.KaiBridge || !globalThis.KaiBridge.recordHotkey(true)) { hotkeyStatus("Chưa nối được Kai-FXBar Helper.", "err"); return; }
+    setRecording(true);
+    hotkeyStatus("Bấm tổ hợp phím mới ngay bây giờ (Esc để huỷ, tối đa 15 giây)…");
+  }
+
+  // Fill the checkboxes / key list without saving (recorded combos are checked first, then Lưu).
+  function fillHotkey(text) {
     const parts = text.split("+").map((p) => p.trim());
     const has = (name) => parts.some((p) => p.toLowerCase() === name);
     $("hk-ctrl").checked = has("ctrl");
@@ -173,8 +193,19 @@
     $("hk-win").checked = has("win");
     const key = parts.filter((p) => !/^(ctrl|alt|shift|win)$/i.test(p)).pop() || "Space";
     const select = $("hk-key");
-    const index = KEY_CHOICES.findIndex((k) => k.toLowerCase() === key.toLowerCase());
-    select.selectedIndex = index >= 0 ? index : 0;
+    let index = KEY_CHOICES.findIndex((k) => k.toLowerCase() === key.toLowerCase());
+    if (index < 0) {
+      KEY_CHOICES.push(key);
+      select.innerHTML = KEY_CHOICES.map((k) => "<option>" + escapeHtml(k) + "</option>").join("");
+      index = KEY_CHOICES.length - 1;
+    }
+    select.selectedIndex = index;
+  }
+
+  function showHotkey(spec) {
+    const text = spec || "Ctrl+Space";
+    $("hotkey").value = text;
+    fillHotkey(text);
   }
 
   function mountHotkey() {
@@ -182,6 +213,7 @@
     select.innerHTML = KEY_CHOICES.map((k) => "<option>" + escapeHtml(k) + "</option>").join("");
     showHotkey(C.hotkey);
     $("hotkey-save").addEventListener("click", saveHotkey);
+    $("hotkey-record").addEventListener("click", startRecording);
   }
 
   function saveHotkey() {
@@ -217,6 +249,13 @@
     $("reload").addEventListener("click", () => reloadCatalog().then(focusSearch));
     $("diagnose").addEventListener("click", () => diagnose().then(focusSearch));
     C.onChange((event) => {
+      if (event.type === "hotkeyRecorded") {
+        setRecording(false);
+        if (event.spec) fillHotkey(event.spec);
+        if (event.ok) hotkeyStatus("Đã ghi " + event.spec + ". Bấm Lưu để dùng phím này.", "ok");
+        else hotkeyStatus((event.spec ? event.spec + ": " : "") + (event.error || "Không ghi được."), "err");
+        return;
+      }
       if (event.type === "hotkey") {
         showHotkey(C.hotkey);
         if (event.error) hotkeyStatus(event.error, "err");

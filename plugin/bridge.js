@@ -61,6 +61,8 @@
     } else if (message.type === "paramProbe") {
       try { send({ type: "paramProbe", id, data: await H.paramProbe(4) }); }
       catch (error) { send({ type: "paramProbe", id, error: String(error && error.stack || error) }); }
+    } else if (message.type === "hotkeyRecorded") {
+      C.notify({ type: "hotkeyRecorded", ok: !!message.ok, spec: message.spec || "", error: message.error || "" });
     } else if (message.type === "hotkeySet") {
       if (message.ok) C.hotkey = message.spec;
       C.notify({ type: "hotkey", ok: !!message.ok, spec: message.spec, error: message.error || "" });
@@ -111,6 +113,12 @@
     // While the panel's shortcut field has focus the helper stops catching its hotkey.
     captureHotkey(on) {
       if (open) send({ type: "hotkeyCapture", on: !!on });
+    },
+    // Ask the helper to record the next key combination pressed in Premiere.
+    recordHotkey(on) {
+      if (!open) return false;
+      send({ type: "recordHotkey", on: on !== false });
+      return true;
     },
     setHotkey(spec) {
       if (!open) return false;

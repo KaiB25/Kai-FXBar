@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.9.0.0")]
+[assembly: System.Reflection.AssemblyVersion("0.9.3.0")]
 
 namespace KaiFXBar
 {
@@ -505,6 +505,9 @@ namespace KaiFXBar
         public volatile HotkeySpec Spec = HotkeySpec.Default;
         // Set while the Kai-FXBar panel records a new shortcut, so the combo reaches the panel.
         public DateTime SuspendedUntil = DateTime.MinValue;
+        // Record mode: the next non-modifier key pressed in Premiere becomes the candidate shortcut.
+        public DateTime RecordUntil = DateTime.MinValue;
+        public Action<HotkeySpec> Recorded;   // null = cancelled (Esc)
         public Func<bool> Wanted;   // true when the hotkey should fire now (Premiere or the popup in front)
         public Action Pressed;
 
@@ -518,6 +521,11 @@ namespace KaiFXBar
 
         static bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
+        static bool IsModifier(int vk)
+        {
+            return vk == 0x10 || vk == 0x11 || vk == 0x12 || (vk >= 0xA0 && vk <= 0xA5) || vk == VK_LWIN || vk == VK_RWIN || vk == 0x14;
+        }
+
         IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
         {
             if (code >= 0)
@@ -526,6 +534,23 @@ namespace KaiFXBar
                 int msg = wParam.ToInt32();
                 var spec = Spec;
                 if ((msg == WM_KEYUP || msg == WM_SYSKEYUP) && swallowUp && vk == swallowVk) { swallowUp = false; return (IntPtr)1; }
+                if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && DateTime.UtcNow < RecordUntil && !IsModifier(vk))
+                {
+                    bool wantedNow = false;
+                    try { wantedNow = Wanted != null && Wanted(); } catch { }
+                    if (wantedNow)
+                    {
+                        RecordUntil = DateTime.MinValue;
+                        swallowUp = true;
+                        swallowVk = vk;
+                        HotkeySpec recorded = vk == 0x1B ? null : new HotkeySpec
+                        {
+                            Vk = vk, Ctrl = Down(VK_CONTROL), Alt = Down(VK_MENU), Shift = Down(VK_SHIFT), Win = Down(VK_LWIN) || Down(VK_RWIN)
+                        };
+                        if (Recorded != null) Recorded(recorded);
+                        return (IntPtr)1;
+                    }
+                }
                 if (vk == spec.Vk && DateTime.UtcNow >= SuspendedUntil)
                 {
                     bool win = Down(VK_LWIN) || Down(VK_RWIN);
@@ -1007,6 +1032,20 @@ namespace KaiFXBar
                 return Native.ProcessNameOf(fg).StartsWith("Adobe Premiere Pro", StringComparison.OrdinalIgnoreCase);
             };
             hotkey.Pressed = () => invoker.BeginInvoke((Action)(() => popup.Toggle()));
+            hotkey.Recorded = recorded => invoker.BeginInvoke((Action)(() =>
+            {
+                var reply = new Dictionary<string, object> { { "type", "hotkeyRecorded" } };
+                if (recorded == null) { reply["ok"] = false; reply["error"] = "Đã huỷ ghi phím."; }
+                else
+                {
+                    HotkeySpec check; string error;
+                    bool ok = HotkeySpec.TryParse(recorded.ToString(), out check, out error);
+                    reply["ok"] = ok;
+                    reply["spec"] = recorded.ToString();
+                    reply["error"] = error ?? "";
+                }
+                bridge.Send("uxp", reply);
+            }));
             UpdateTray();
             var pinner = new PanelPinner(() => hotkey.Spec.ToString(), () => popup.Handle);
             pinTimer = new System.Windows.Forms.Timer { Interval = 400 };
@@ -1033,6 +1072,26 @@ namespace KaiFXBar
         {
             string type = Json.Str(map, "type");
             if (role == "uxp" && type == "results") popup.OnResults(map);
+            else if (role == "uxp" && type == "recordHotkey")
+            {
+                bool on = !map.ContainsKey("on") || Json.Bool(map, "on");
+                hotkey.RecordUntil = on ? DateTime.UtcNow.AddSeconds(15) : DateTime.MinValue;
+                if (on)
+                {
+                    var stamp = hotkey.RecordUntil;
+                    var timer = new System.Windows.Forms.Timer { Interval = 15200 };
+                    timer.Tick += delegate
+                    {
+                        timer.Stop(); timer.Dispose();
+                        if (hotkey.RecordUntil == stamp)
+                        {
+                            hotkey.RecordUntil = DateTime.MinValue;
+                            bridge.Send("uxp", new Dictionary<string, object> { { "type", "hotkeyRecorded" }, { "ok", false }, { "error", "Hết thời gian chờ, bấm Ghi phím để thử lại." } });
+                        }
+                    };
+                    timer.Start();
+                }
+            }
             else if (role == "uxp" && type == "hotkeyCapture")
                 hotkey.SuspendedUntil = Json.Bool(map, "on") ? DateTime.UtcNow.AddSeconds(60) : DateTime.MinValue;
             else if (role == "uxp" && type == "setHotkey")
