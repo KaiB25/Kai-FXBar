@@ -51,7 +51,7 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
   };
   const fakeFolder = { createFile: async () => ({ write: async () => {}, nativePath: "x" }) };
   const sandbox = {
-    console, setTimeout, Date, JSON, Math, Number, String, Array, Map, Set, Error,
+    console, setTimeout, Date, localStorage: { _m: {}, getItem(k) { return this._m[k] || null; }, setItem(k, v) { this._m[k] = String(v); } }, JSON, Math, Number, String, Array, Map, Set, Error,
     require: (name) => name === "premierepro" ? ppro : { storage: { localFileSystem: { getDataFolder: async () => fakeFolder } }, host: { name: "premierepro", version: "26.3.2" } }
   };
   sandbox.globalThis = sandbox;
@@ -59,7 +59,8 @@ function makeWorld({ selected = [], playhead = 0, tracks = [] } = {}) {
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(dir, "search.js"), "utf8"), sandbox);
   vm.runInContext(fs.readFileSync(path.join(dir, "premiere.js"), "utf8"), sandbox);
-  return { H: sandbox.KaiHost, log, clip };
+  vm.runInContext(fs.readFileSync(path.join(dir, "core.js"), "utf8"), sandbox);
+  return { H: sandbox.KaiHost, C: sandbox.KaiCore, log, clip };
 }
 
 test("catalog lists video, audio, transitions", async () => {
@@ -119,4 +120,22 @@ test("transition with no cut under the playhead is a user error", async () => {
   const d = world.clip("video", 0, 0, 5 * T);
   const w = makeWorld({ selected: [], playhead: T, tracks: [[d]] });
   await assert.rejects(w.H.apply({ kind: "vtr", name: "X", matchName: "x" }), /Không có điểm cắt/);
+});
+
+test("core: search, apply by key, recents and favourites persist", async () => {
+  const world = makeWorld();
+  const v1 = world.clip("video", 0, 0, T);
+  const w = makeWorld({ selected: [v1] });
+  await w.C.start();
+  assert.equal(w.C.search("gb")[0].item.name, "Gaussian Blur");
+  const res = await w.C.applyKey("vfx:AE.ADBE Gaussian Blur 2");
+  assert.equal(res.ok, true);
+  assert.match(res.message, /Gaussian Blur → 1 clip/);
+  assert.equal(w.C.state.recents[0], "vfx:AE.ADBE Gaussian Blur 2");
+  w.C.toggle("fav", "vtr:ADBE Cross Dissolve New");
+  const empty = w.C.search("", { kind: "" }).map((r) => r.item.name);
+  assert.deepEqual([...empty], ["Cross Dissolve", "Gaussian Blur"]);
+  const bad = await w.C.applyKey("afx:DeNoise");
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /clip tiếng/);
 });

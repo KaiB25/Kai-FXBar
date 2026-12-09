@@ -1,45 +1,24 @@
-// Kai-FXBar panel UI.
+// Kai-FXBar panel UI (the popup from Kai-FXBar Helper is the main way in; the panel is for browsing,
+// favourites and hidden items).
 (function () {
   "use strict";
   const { entrypoints } = require("uxp");
-  const S = globalThis.KaiSearch;
+  const C = globalThis.KaiCore;
   const H = globalThis.KaiHost;
 
   const KIND_LABEL = { vfx: "Video FX", afx: "Audio FX", vtr: "Transition" };
   const KIND_SHORT = { vfx: "V", afx: "A", vtr: "T" };
   const FILTERS = [null, "vfx", "afx", "vtr"];
-  const STORE_KEY = "kai-fxbar.state.v1";
-  const MAX_RESULTS = 60;
 
-  let items = [];
   let results = [];
   let cursor = 0;
-  let busy = false;
-  const state = { favorites: new Set(), hidden: new Set(), recents: [], kindFilter: null, showHidden: false };
+  let mounted = false;
 
   const $ = (id) => document.getElementById(id);
 
-  // ---------- persistence ----------
-  function loadState() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
-      state.favorites = new Set(saved.favorites || []);
-      state.hidden = new Set(saved.hidden || []);
-      state.recents = Array.isArray(saved.recents) ? saved.recents.slice(0, 30) : [];
-      state.kindFilter = FILTERS.includes(saved.kindFilter) ? saved.kindFilter : null;
-    } catch (_) {}
-  }
-  function saveState() {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify({
-        favorites: [...state.favorites], hidden: [...state.hidden], recents: state.recents, kindFilter: state.kindFilter
-      }));
-    } catch (_) {}
-  }
-
-  // ---------- rendering ----------
   function status(text, tone) {
     const el = $("status");
+    if (!el) return;
     el.textContent = text || "";
     el.className = "status" + (tone ? " " + tone : "");
   }
@@ -51,22 +30,22 @@
   function renderTabs() {
     for (const tab of document.querySelectorAll(".tab")) {
       const value = tab.getAttribute("data-kind") || null;
-      tab.classList.toggle("on", value === state.kindFilter);
+      tab.classList.toggle("on", value === C.state.kindFilter);
     }
-    $("toggle-hidden").classList.toggle("on", state.showHidden);
+    $("toggle-hidden").classList.toggle("on", C.state.showHidden);
   }
 
   function refresh() {
-    results = S.search(items, $("q").value, state, MAX_RESULTS);
+    results = C.search($("q").value);
     if (cursor >= results.length) cursor = Math.max(0, results.length - 1);
     renderList();
   }
 
   function renderList() {
     const list = $("list");
-    if (!items.length) { list.innerHTML = '<div class="empty">Đang đọc danh sách effect…</div>'; return; }
+    if (!C.items.length) { list.innerHTML = '<div class="empty">Đang đọc danh sách effect…</div>'; return; }
     if (!results.length) {
-      const hint = $("q").value.trim() ? "Không tìm thấy." : "Gõ tên effect / transition. Mục ★ yêu thích và dùng gần đây sẽ hiện ở đây.";
+      const hint = $("q").value.trim() ? "Không tìm thấy." : "Gõ tên effect / transition. Mục ★ yêu thích và dùng gần đây sẽ hiện ở đây. Ctrl+Space trong Premiere mở popup.";
       list.innerHTML = '<div class="empty">' + hint + "</div>";
       return;
     }
@@ -88,61 +67,40 @@
     }
   }
 
-  // ---------- actions ----------
   function move(delta) {
     if (!results.length) return;
     cursor = (cursor + delta + results.length) % results.length;
     renderList();
   }
 
-  function toggle(set, index) {
+  function toggleAt(what, index) {
     const result = results[index];
-    if (!result) return;
-    const key = result.item.key;
-    if (set.has(key)) set.delete(key); else set.add(key);
-    saveState();
-    refresh();
+    if (result) C.toggle(what, result.item.key);
   }
 
   async function applyAt(index) {
     const result = results[index];
-    if (!result || busy) return;
-    const item = result.item;
-    busy = true;
-    status("Đang áp " + item.name + "…");
-    try {
-      const outcome = await H.apply(item);
-      state.recents = [item.key, ...state.recents.filter((key) => key !== item.key)].slice(0, 30);
-      saveState();
-      let text;
-      if (item.kind === "vtr") text = "✓ " + item.name + ": " + outcome.count + (outcome.mode === "playhead" ? " điểm cắt dưới playhead" : " đầu clip");
-      else text = "✓ " + item.name + " → " + outcome.count + " clip" + (outcome.skipped ? " (bỏ qua " + outcome.skipped + " clip khác loại)" : "");
-      status(text, "ok");
-      $("q").value = "";
-      cursor = 0;
-      refresh();
-    } catch (error) {
-      const message = error instanceof H.UserError ? error.message : "Lỗi: " + (error && error.message || error);
-      status(message, "err");
-      H.log("apply FAILED", item.key, String(error && error.stack || error));
-    } finally {
-      busy = false;
-      focusSearch();
-    }
+    if (!result) return;
+    status("Đang áp " + result.item.name + "…");
+    const outcome = await C.applyKey(result.item.key);
+    status(outcome.message, outcome.ok ? "ok" : "err");
+    if (outcome.ok) { $("q").value = ""; cursor = 0; refresh(); }
+    focusSearch();
+  }
+
+  function catalogStatus() {
+    const count = C.counts();
+    status(count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition" + (globalThis.KaiBridge && globalThis.KaiBridge.connected() ? " · popup: đã nối" : " · popup: chưa nối helper"));
   }
 
   async function reloadCatalog() {
     status("Đang đọc danh sách effect từ Premiere…");
-    items = await H.loadCatalog();
-    const count = { vfx: 0, afx: 0, vtr: 0 };
-    for (const item of items) count[item.kind]++;
-    status(count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition");
-    refresh();
+    try { await C.reload(); catalogStatus(); } catch (error) { status("Không đọc được danh sách: " + error, "err"); }
   }
 
   async function diagnose() {
     status("Đang chẩn đoán…");
-    const report = await H.diagnose(items);
+    const report = await H.diagnose(C.items);
     const sel = report.selection ? report.selection.map((s) => s.kind).join(", ") || "không có" : "-";
     status("Chẩn đoán: " + (report.host ? report.host.version : "?") + " · vùng chọn: " + sel + (report.contextError ? " · " + report.contextError : "") + " · đã ghi diagnose.json", report.contextError ? "err" : "ok");
   }
@@ -152,7 +110,6 @@
     try { input.focus(); input.select(); } catch (_) {}
   }
 
-  // ---------- events ----------
   function onKey(event) {
     const key = event.key;
     if (key === "ArrowDown") { move(1); event.preventDefault(); }
@@ -162,40 +119,40 @@
     else if (key === "Enter") { applyAt(cursor); event.preventDefault(); }
     else if (key === "Escape") { $("q").value = ""; cursor = 0; refresh(); event.preventDefault(); }
     else if (key === "Tab") {
-      const next = (FILTERS.indexOf(state.kindFilter) + (event.shiftKey ? FILTERS.length - 1 : 1)) % FILTERS.length;
-      state.kindFilter = FILTERS[next]; saveState(); renderTabs(); cursor = 0; refresh(); event.preventDefault();
+      const next = (FILTERS.indexOf(C.state.kindFilter) + (event.shiftKey ? FILTERS.length - 1 : 1)) % FILTERS.length;
+      C.state.kindFilter = FILTERS[next]; C.saveState(); renderTabs(); cursor = 0; refresh(); event.preventDefault();
     }
-    else if (event.altKey && (key === "f" || key === "F")) { toggle(state.favorites, cursor); event.preventDefault(); }
-    else if (event.altKey && (key === "h" || key === "H")) { toggle(state.hidden, cursor); event.preventDefault(); }
+    else if (event.altKey && (key === "f" || key === "F")) { toggleAt("fav", cursor); event.preventDefault(); }
+    else if (event.altKey && (key === "h" || key === "H")) { toggleAt("hide", cursor); event.preventDefault(); }
+  }
+
+  function rowOf(target) {
+    let el = target;
+    while (el && el !== $("list") && !(el.getAttribute && el.getAttribute("data-i") != null)) el = el.parentNode;
+    return el && el !== $("list") ? el : null;
   }
 
   function onListClick(event) {
-    let el = event.target;
-    let action = null;
-    while (el && el !== $("list")) {
-      if (!action && el.getAttribute && el.getAttribute("data-act")) action = el.getAttribute("data-act");
-      if (el.getAttribute && el.getAttribute("data-i") != null) break;
-      el = el.parentNode;
-    }
-    if (!el || el === $("list")) return;
-    const index = Number(el.getAttribute("data-i"));
-    if (action === "fav") return toggle(state.favorites, index);
-    if (action === "hide") return toggle(state.hidden, index);
+    const row = rowOf(event.target);
+    if (!row) return;
+    const index = Number(row.getAttribute("data-i"));
+    const action = event.target.getAttribute && event.target.getAttribute("data-act");
+    if (action === "fav") return toggleAt("fav", index);
+    if (action === "hide") return toggleAt("hide", index);
     cursor = index;
     renderList();
     focusSearch();
   }
 
   function onListDoubleClick(event) {
-    let el = event.target;
-    while (el && el !== $("list") && !(el.getAttribute && el.getAttribute("data-i") != null)) el = el.parentNode;
-    if (!el || el === $("list")) return;
-    if (event.target.getAttribute && event.target.getAttribute("data-act")) return;
-    applyAt(Number(el.getAttribute("data-i")));
+    const row = rowOf(event.target);
+    if (!row || (event.target.getAttribute && event.target.getAttribute("data-act"))) return;
+    applyAt(Number(row.getAttribute("data-i")));
   }
 
-  function init() {
-    loadState();
+  function mount() {
+    if (mounted || !$("q")) return;
+    mounted = true;
     renderTabs();
     $("q").addEventListener("input", () => { cursor = 0; refresh(); });
     $("q").addEventListener("keydown", onKey);
@@ -203,26 +160,36 @@
     $("list").addEventListener("dblclick", onListDoubleClick);
     for (const tab of document.querySelectorAll(".tab")) {
       tab.addEventListener("click", () => {
-        state.kindFilter = tab.getAttribute("data-kind") || null;
-        saveState(); renderTabs(); cursor = 0; refresh(); focusSearch();
+        C.state.kindFilter = tab.getAttribute("data-kind") || null;
+        C.saveState(); renderTabs(); cursor = 0; refresh(); focusSearch();
       });
     }
-    $("toggle-hidden").addEventListener("click", () => { state.showHidden = !state.showHidden; renderTabs(); refresh(); focusSearch(); });
+    $("toggle-hidden").addEventListener("click", () => { C.state.showHidden = !C.state.showHidden; renderTabs(); refresh(); focusSearch(); });
     $("reload").addEventListener("click", () => reloadCatalog().then(focusSearch));
     $("diagnose").addEventListener("click", () => diagnose().then(focusSearch));
+    C.onChange((event) => { refresh(); if (event.type === "catalog") catalogStatus(); });
     refresh();
-    reloadCatalog().then(focusSearch).catch((error) => { status("Không đọc được danh sách: " + error, "err"); H.log("catalog FAILED", String(error)); });
+    if (C.items.length) catalogStatus();
+  }
+
+  function boot() {
+    C.start().catch(() => {});
+    if (globalThis.KaiBridge) globalThis.KaiBridge.start();
+    mount();
   }
 
   entrypoints.setup({
+    plugin: {
+      create() { boot(); }
+    },
     panels: {
       fxbar: {
-        show() { setTimeout(focusSearch, 50); },
+        show() { mount(); setTimeout(focusSearch, 50); },
         hide() {}
       }
     }
   });
 
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
-  else init();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
 })();

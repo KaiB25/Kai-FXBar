@@ -1,0 +1,112 @@
+// Kai-FXBar core: catalog, user state (favourites, hidden, recents), search and apply.
+// Shared by the panel (main.js) and the popup bridge (bridge.js).
+(function (root) {
+  "use strict";
+  const S = root.KaiSearch;
+  const H = root.KaiHost;
+  const STORE_KEY = "kai-fxbar.state.v1";
+  const KINDS = [null, "vfx", "afx", "vtr"];
+
+  const core = {
+    items: [],
+    byKey: new Map(),
+    state: { favorites: new Set(), hidden: new Set(), recents: [], kindFilter: null, showHidden: false },
+    listeners: new Set(),
+    ready: null,
+    busy: false
+  };
+
+  function emit(event) {
+    for (const listener of core.listeners) {
+      try { listener(event); } catch (_) {}
+    }
+  }
+
+  core.onChange = function (listener) { core.listeners.add(listener); return () => core.listeners.delete(listener); };
+
+  core.loadState = function () {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+      core.state.favorites = new Set(saved.favorites || []);
+      core.state.hidden = new Set(saved.hidden || []);
+      core.state.recents = Array.isArray(saved.recents) ? saved.recents.slice(0, 30) : [];
+      core.state.kindFilter = KINDS.includes(saved.kindFilter) ? saved.kindFilter : null;
+    } catch (_) {}
+  };
+
+  core.saveState = function () {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({
+        favorites: [...core.state.favorites], hidden: [...core.state.hidden],
+        recents: core.state.recents, kindFilter: core.state.kindFilter
+      }));
+    } catch (_) {}
+  };
+
+  core.reload = async function () {
+    const items = await H.loadCatalog();
+    core.items = items;
+    core.byKey = new Map(items.map((item) => [item.key, item]));
+    emit({ type: "catalog" });
+    return items;
+  };
+
+  core.counts = function () {
+    const count = { vfx: 0, afx: 0, vtr: 0 };
+    for (const item of core.items) count[item.kind] = (count[item.kind] || 0) + 1;
+    return count;
+  };
+
+  // options: { kind (overrides the panel filter; "" = all), showHidden, limit }
+  core.search = function (query, options) {
+    const opts = options || {};
+    const state = Object.assign({}, core.state);
+    if (opts.kind !== undefined) state.kindFilter = opts.kind || null;
+    if (opts.showHidden !== undefined) state.showHidden = !!opts.showHidden;
+    return S.search(core.items, query, state, opts.limit || 60);
+  };
+
+  core.toggle = function (what, key) {
+    const set = what === "hide" ? core.state.hidden : core.state.favorites;
+    if (set.has(key)) set.delete(key); else set.add(key);
+    core.saveState();
+    emit({ type: "state" });
+  };
+
+  core.describe = function (item, outcome) {
+    if (item.kind === "vtr") {
+      return "✓ " + item.name + ": " + outcome.count + (outcome.mode === "playhead" ? " điểm cắt dưới playhead" : " đầu clip");
+    }
+    return "✓ " + item.name + " → " + outcome.count + " clip" + (outcome.skipped ? " (bỏ qua " + outcome.skipped + " clip khác loại)" : "");
+  };
+
+  // Resolves to { ok, message }.
+  core.applyKey = async function (key) {
+    const item = core.byKey.get(key);
+    if (!item) return { ok: false, message: "Không tìm thấy mục này trong danh sách (thử ⟳ đọc lại)." };
+    if (core.busy) return { ok: false, message: "Đang áp lệnh trước, thử lại." };
+    core.busy = true;
+    try {
+      const outcome = await H.apply(item);
+      core.state.recents = [key, ...core.state.recents.filter((k) => k !== key)].slice(0, 30);
+      core.saveState();
+      emit({ type: "state" });
+      return { ok: true, message: core.describe(item, outcome) };
+    } catch (error) {
+      H.log("apply FAILED", key, String(error && error.stack || error));
+      return { ok: false, message: error instanceof H.UserError ? error.message : "Lỗi: " + (error && error.message || error) };
+    } finally {
+      core.busy = false;
+    }
+  };
+
+  core.start = function () {
+    if (!core.ready) {
+      core.loadState();
+      core.ready = core.reload().catch((error) => { H.log("catalog FAILED", String(error)); throw error; });
+    }
+    return core.ready;
+  };
+
+  root.KaiCore = core;
+})(globalThis);

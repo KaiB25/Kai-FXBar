@@ -1,0 +1,89 @@
+// Kai-FXBar bridge: connects to Kai-FXBar Helper (the Ctrl+Space popup) on 127.0.0.1 and serves it
+// search results and apply requests. The helper is the WebSocket server; this side reconnects forever.
+(function (root) {
+  "use strict";
+  const C = root.KaiCore;
+  const H = root.KaiHost;
+  const URL = "ws://127.0.0.1:47321/kai-fxbar";
+  const VERSION = "0.2.0";
+  const RESULT_LIMIT = 40;
+
+  let socket = null;
+  let open = false;
+  let timer = null;
+  let started = false;
+
+  function send(message) {
+    if (!socket || !open) return;
+    try { socket.send(JSON.stringify(message)); } catch (error) { H.log("bridge send failed", String(error)); }
+  }
+
+  function resultsFor(query, kind, showHidden) {
+    return C.search(query || "", { kind: kind || "", showHidden: !!showHidden, limit: RESULT_LIMIT }).map((r) => ({
+      key: r.item.key,
+      name: r.item.name,
+      kind: r.item.kind,
+      sub: r.item.duplicate || r.item.kind === "vtr" ? r.item.matchName : "",
+      favorite: r.favorite,
+      hidden: r.hidden
+    }));
+  }
+
+  async function handle(message) {
+    const id = message.id;
+    if (message.type === "search") {
+      try { await C.start(); } catch (_) {}
+      send({ type: "results", id, items: resultsFor(message.query, message.kind, message.showHidden), total: C.items.length });
+    } else if (message.type === "apply") {
+      const outcome = await C.applyKey(message.key);
+      send({ type: "applied", id, ok: outcome.ok, message: outcome.message });
+    } else if (message.type === "toggle") {
+      C.toggle(message.what, message.key);
+      send({ type: "toggled", id });
+    } else if (message.type === "reload") {
+      try { await C.reload(); } catch (_) {}
+      const count = C.counts();
+      send({ type: "reloaded", id, message: count.vfx + " video FX · " + count.afx + " audio FX · " + count.vtr + " transition" });
+    } else if (message.type === "ping") {
+      send({ type: "pong", id });
+    }
+  }
+
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(() => { timer = null; connect(); }, 3000);
+  }
+
+  function connect() {
+    if (socket) return;
+    try {
+      socket = new WebSocket(URL);
+    } catch (error) {
+      socket = null;
+      schedule();
+      return;
+    }
+    socket.onopen = () => {
+      open = true;
+      H.log("bridge connected");
+      send({ type: "hello", version: VERSION });
+    };
+    socket.onmessage = (event) => {
+      let message;
+      try { message = JSON.parse(event.data); } catch (_) { return; }
+      handle(message).catch((error) => H.log("bridge handle failed", String(error && error.stack || error)));
+    };
+    socket.onclose = () => {
+      if (open) H.log("bridge disconnected");
+      open = false;
+      socket = null;
+      schedule();
+    };
+    socket.onerror = () => {};
+  }
+
+  root.KaiBridge = {
+    start() { if (!started) { started = true; connect(); } },
+    connected() { return open; }
+  };
+})(globalThis);
