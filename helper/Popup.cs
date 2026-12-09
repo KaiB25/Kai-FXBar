@@ -107,6 +107,9 @@ namespace KaiFXBar
         bool caretOn = true;
         int filter;
         bool showHidden;
+        // Selection context from the plugin: "video" / "audio" hides the other kind; "auto" = ask on next search.
+        string contextMode = "";
+        RectangleF contextChip;
         int selected = -1, hover = -1;
         float scroll, contentHeight;
         int requestId, lastSearchId;
@@ -325,6 +328,7 @@ namespace KaiFXBar
             query = "";
             selectAll = false;
             scroll = 0;
+            contextMode = "auto";
             selected = rows.Count > 0 ? 0 : -1;
             SetStatus(bridge.IsConnected("uxp") ? "" : "Chưa nối được plugin trong Premiere (đang chờ…)", !bridge.IsConnected("uxp"));
             Show();
@@ -377,7 +381,7 @@ namespace KaiFXBar
         {
             lastSearchId = ++requestId;
             if (!bridge.Send("uxp", new Dictionary<string, object> {
-                { "type", "search" }, { "id", lastSearchId }, { "query", query }, { "kind", Filters[filter] }, { "showHidden", showHidden } }))
+                { "type", "search" }, { "id", lastSearchId }, { "query", query }, { "kind", Filters[filter] }, { "showHidden", showHidden }, { "context", contextMode } }))
             {
                 rows.Clear();
                 Relayout();
@@ -391,6 +395,7 @@ namespace KaiFXBar
             int id = Convert.ToInt32(map["id"]);
             if (id != lastSearchId) return;
             string keepKey = keepSelection && selected >= 0 && selected < rows.Count ? rows[selected].Key : null;
+            if (contextMode == "auto") contextMode = Json.Str(map, "context");
             rows.Clear();
             object raw;
             if (map.TryGetValue("items", out raw) && raw is System.Collections.ArrayList)
@@ -610,6 +615,7 @@ namespace KaiFXBar
             for (int i = 0; i < chipRects.Count; i++)
                 if (chipRects[i].Contains(e.Location)) { filter = i; Search(); Invalidate(); return; }
             if (hiddenChip.Contains(e.Location)) { showHidden = !showHidden; Search(); Invalidate(); return; }
+            if (contextChip.Contains(e.Location)) { contextMode = ""; Search(); Invalidate(); return; }
             int hit = HitTile(e.Location);
             if (hit >= 0)
             {
@@ -754,6 +760,16 @@ namespace KaiFXBar
                 using (var brush = new SolidBrush(on ? PxInk : PxText))
                     g.DrawString(FilterNames[i], fontChip, brush, r, center);
                 x = r.Right + 2 * u;
+            }
+            contextChip = RectangleF.Empty;
+            if (contextMode == "video" || contextMode == "audio")
+            {
+                string ctx = (contextMode == "video" ? "Clip hình" : "Clip tiếng") + " ×";
+                SizeF cs = g.MeasureString(ctx, fontChip);
+                contextChip = new RectangleF(x + 4 * u, top, (int)(cs.Width + 8 * u), h);
+                PixelBox(g, contextChip, contextMode == "video" ? ColorTranslator.FromHtml("#41a6f6") : ColorTranslator.FromHtml("#a7f070"), PxInk, Color.Empty, Color.Empty);
+                using (var brush = new SolidBrush(PxInk))
+                    g.DrawString(ctx, fontChip, brush, contextChip, center);
             }
             string label = showHidden ? "ẩn ✓" : "ẩn";
             SizeF hs = g.MeasureString(label, fontChip);

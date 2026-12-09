@@ -186,3 +186,12 @@ test("replace keeps single-sided shapes: clip edges next to gaps and one side of
   const adds = w.log.actions.filter((x) => x.type === "transition").map((x) => x.clip.name + ":" + (x.atStart ? "start" : "end") + ":" + (x.single ? "single" : "double"));
   assert.deepEqual([...adds], ["B:start:single", "C:start:single", "C:end:single", "A:end:double"]);
 });
+
+test("core.browse: selection context hides the other media kind", async () => {
+  const w = makeWorld();
+  await w.C.start();
+  const kinds = (ctx) => [...new Set(w.C.browse("", { context: ctx }).map((r) => r.item.kind))].sort().join(",");
+  assert.equal(kinds("video"), "vfx,vtr");
+  assert.equal(kinds("audio"), "afx,atr");
+  assert.equal(kinds(""), "afx,atr,vfx,vtr");
+});

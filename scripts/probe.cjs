@@ -8,7 +8,7 @@ const crypto = require("node:crypto");
 const [type = "diagnose", arg = ""] = process.argv.slice(2);
 const targetRole = process.env.PROBE_ROLE || "uxp";
 const request = { type, id: 1 };
-if (type === "search") request.query = arg;
+if (type === "search") { request.query = arg; if (process.env.PROBE_CONTEXT) request.context = process.env.PROBE_CONTEXT; }
 if (type === "apply") request.key = arg;
 if (type === "debugTrack") request.track = Number(arg);
 if (type === "tryCreate") request.names = arg.split("|");

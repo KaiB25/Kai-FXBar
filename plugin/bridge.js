@@ -17,8 +17,8 @@
     try { socket.send(JSON.stringify(message)); } catch (error) { H.log("bridge send failed", String(error)); }
   }
 
-  function resultsFor(query, kind, showHidden) {
-    return C.browse(query || "", { kind: kind || "", showHidden: !!showHidden }).map((r) => ({
+  function resultsFor(query, kind, showHidden, context) {
+    return C.browse(query || "", { kind: kind || "", showHidden: !!showHidden, context: context || "" }).map((r) => ({
       key: r.item.key,
       name: r.item.name,
       kind: r.item.kind,
@@ -33,7 +33,10 @@
     const id = message.id;
     if (message.type === "search") {
       try { await C.start(); } catch (_) {}
-      send({ type: "results", id, items: resultsFor(message.query, message.kind, message.showHidden), total: C.items.length });
+      // context "auto": work out the selection context now (popup just opened) and report it back.
+      let context = message.context || "";
+      if (context === "auto") context = await H.selectionContext();
+      send({ type: "results", id, items: resultsFor(message.query, message.kind, message.showHidden, context), total: C.items.length, context });
     } else if (message.type === "apply") {
       const outcome = await C.applyKey(message.key, { editPoint: !!message.editPoint, existing: message.existing || null });
       send({ type: "applied", id, ok: outcome.ok, message: outcome.message, needEditPoint: !!outcome.needEditPoint });

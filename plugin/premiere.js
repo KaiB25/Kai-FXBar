@@ -646,6 +646,20 @@
     return out;
   }
 
+  // "video" when only video clips are selected, "audio" when only audio clips, "" otherwise.
+  async function selectionContext() {
+    try {
+      const { sequence } = await context();
+      const selected = await selectedItems(sequence);
+      let video = 0, audio = 0;
+      for (const item of selected.slice(0, 40)) {
+        const kind = await mediaKindOf(item);
+        if (kind === "video") video++; else if (kind === "audio") audio++;
+      }
+      return video && !audio ? "video" : audio && !video ? "audio" : "";
+    } catch (_) { return ""; }
+  }
+
   async function apply(entry, options) {
     if (entry.kind === "atr") throw new UserError("Audio transition chỉ áp được từ popup (cần Kai-FXBar Companion).");
     if (entry.kind === "preset") return entry.preset && entry.preset.kind === "audio" ? applyAudioPreset(entry) : applyPreset(entry);
@@ -728,5 +742,5 @@
     return report;
   }
 
-  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, paramProbe, tryCreate, loadPresetFile, setColorScale: (value) => { COLOR_SCALE = value; }, log, UserError, NeedEditPoint };
+  root.KaiHost = { loadCatalog, apply, diagnose, replaceTransitions, debugTrack, paramProbe, tryCreate, selectionContext, loadPresetFile, setColorScale: (value) => { COLOR_SCALE = value; }, log, UserError, NeedEditPoint };
 })(globalThis);

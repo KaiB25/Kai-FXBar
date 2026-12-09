@@ -20,7 +20,7 @@ using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("Kai-FXBar Helper")]
 [assembly: System.Reflection.AssemblyProduct("Kai-FXBar")]
-[assembly: System.Reflection.AssemblyVersion("0.9.3.0")]
+[assembly: System.Reflection.AssemblyVersion("0.9.4.0")]
 
 namespace KaiFXBar
 {

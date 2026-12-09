@@ -166,9 +166,10 @@
 
   function setRecording(on) {
     recording = on;
-    const button = $("hotkey-record");
-    button.textContent = on ? "● Đang ghi…" : "⏺ Ghi phím";
-    button.classList.toggle("rec", on);
+    const field = $("hotkey");
+    field.classList.toggle("rec", on);
+    if (on) field.value = "bấm tổ hợp phím…";
+    else field.value = C.hotkey || "Ctrl+Space";
   }
 
   function startRecording() {
@@ -213,7 +214,12 @@
     select.innerHTML = KEY_CHOICES.map((k) => "<option>" + escapeHtml(k) + "</option>").join("");
     showHotkey(C.hotkey);
     $("hotkey-save").addEventListener("click", saveHotkey);
-    $("hotkey-record").addEventListener("click", startRecording);
+    // Clicking the shortcut field records the next combo pressed in Premiere (read by the helper).
+    $("hotkey").addEventListener("focus", () => { if (!recording) startRecording(); });
+    $("hotkey").addEventListener("click", () => { if (!recording) startRecording(); });
+    $("hotkey").addEventListener("blur", () => {
+      if (recording) { if (globalThis.KaiBridge) globalThis.KaiBridge.recordHotkey(false); setRecording(false); hotkeyStatus("Đã huỷ ghi phím."); }
+    });
   }
 
   function saveHotkey() {
@@ -252,7 +258,10 @@
       if (event.type === "hotkeyRecorded") {
         setRecording(false);
         if (event.spec) fillHotkey(event.spec);
-        if (event.ok) hotkeyStatus("Đã ghi " + event.spec + ". Bấm Lưu để dùng phím này.", "ok");
+        if (event.ok) {
+          hotkeyStatus("Đã ghi " + event.spec + ", đang lưu…", "ok");
+          if (globalThis.KaiBridge) globalThis.KaiBridge.setHotkey(event.spec);
+        }
         else hotkeyStatus((event.spec ? event.spec + ": " : "") + (event.error || "Không ghi được."), "err");
         return;
       }

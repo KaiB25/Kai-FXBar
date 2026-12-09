@@ -119,7 +119,11 @@
     const state = Object.assign({}, core.state);
     state.kindFilter = opts.kind || null;
     state.showHidden = !!opts.showHidden;
-    return S.browse(core.items, query, state, { limit: opts.limit || 600 });
+    let items = core.items;
+    // Selection context: video clips -> no audio items, audio clips -> no video items.
+    if (opts.context === "video") items = items.filter((i) => i.kind !== "afx" && i.kind !== "atr" && !(i.kind === "preset" && i.preset && i.preset.kind === "audio"));
+    else if (opts.context === "audio") items = items.filter((i) => i.kind !== "vfx" && i.kind !== "vtr" && !(i.kind === "preset" && i.preset && i.preset.kind !== "audio"));
+    return S.browse(items, query, state, { limit: opts.limit || 600 });
   };
 
   core.toggle = function (what, key) {

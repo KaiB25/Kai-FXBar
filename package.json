@@ -1,6 +1,6 @@
 {
   "name": "kai-fxbar",
-  "version": "0.9.0",
+  "version": "0.9.4",
   "private": true,
   "description": "Kai-FXBar: search and apply Premiere Pro effects and transitions from the keyboard (UXP panel).",
   "scripts": {
